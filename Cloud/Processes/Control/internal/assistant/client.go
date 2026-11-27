@@ -1,5 +1,5 @@
-// Package ivus forwards voice requests over a one-way local UNIX stream.
-package ivus
+// Package assistant forwards voice requests over a one-way local UNIX stream.
+package assistant
 
 import (
 	"context"
@@ -56,7 +56,7 @@ func HasWakeWord(text string) bool {
 	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
 	}) {
-		if strings.EqualFold(word, "ивус") {
+		if strings.EqualFold(word, "ассистент") {
 			return true
 		}
 	}
@@ -79,7 +79,7 @@ func reading(online bool, id string, known, connected bool, value *float64, unit
 	return sensor{Available: true, Value: value, Unit: *unit, MeasuredAt: measured, DeviceID: id, Serial: serial}
 }
 func (c *Client) Forward(ctx context.Context, text string) error {
-	if !c.cfg.IvusEnabled || !HasWakeWord(text) {
+	if !c.cfg.AssistantEnabled || !HasWakeWord(text) {
 		return nil
 	}
 	c.mu.Lock()
@@ -87,7 +87,7 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 	fingerprint := sha256.Sum256([]byte(strings.ToLower(strings.Join(strings.Fields(text), " "))))
 	now := time.Now()
 	for key, accepted := range c.seen {
-		if now.Sub(accepted) >= c.cfg.IvusDedupWindow {
+		if now.Sub(accepted) >= c.cfg.AssistantDedupWindow {
 			delete(c.seen, key)
 		}
 	}
@@ -125,19 +125,19 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 		return err
 	}
 	data = append(data, '\n')
-	dialer := net.Dialer{Timeout: c.cfg.IvusWriteTimeout}
-	connection, err := dialer.DialContext(ctx, "unix", c.cfg.IvusSocketPath)
+	dialer := net.Dialer{Timeout: c.cfg.AssistantWriteTimeout}
+	connection, err := dialer.DialContext(ctx, "unix", c.cfg.AssistantSocketPath)
 	if err != nil {
-		return fmt.Errorf("IVUS UNIX socket unavailable")
+		return fmt.Errorf("ASSISTANT UNIX socket unavailable")
 	}
 	defer connection.Close()
-	_ = connection.SetWriteDeadline(time.Now().Add(c.cfg.IvusWriteTimeout))
+	_ = connection.SetWriteDeadline(time.Now().Add(c.cfg.AssistantWriteTimeout))
 	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
 	defer stop()
 	for len(data) > 0 {
 		written, err := connection.Write(data)
 		if err != nil {
-			return fmt.Errorf("IVUS frame delivery failed; it will not be retried automatically")
+			return fmt.Errorf("ASSISTANT frame delivery failed; it will not be retried automatically")
 		}
 		data = data[written:]
 	}

@@ -56,7 +56,7 @@ func (c *Client) Complete(ctx context.Context, request protocol.Request) (string
 		User     string           `json:"user"`
 		Stream   bool             `json:"stream"`
 		Messages []prompt.Message `json:"messages"`
-	}{"openclaw/default", fmt.Sprintf("ivus:%x", session), false, prompt.Messages(request)}
+	}{"openclaw/default", fmt.Sprintf("assistant:%x", session), false, prompt.Messages(request)}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("cannot encode gateway request")

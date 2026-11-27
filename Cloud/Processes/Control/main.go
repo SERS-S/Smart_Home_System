@@ -15,9 +15,9 @@ import (
 	"sync"
 	"syscall"
 
+	"smart-home/control/internal/assistant"
 	"smart-home/control/internal/config"
 	"smart-home/control/internal/hab"
-	"smart-home/control/internal/ivus"
 	"smart-home/control/internal/journal"
 	"smart-home/control/internal/light"
 	"smart-home/control/internal/motor"
@@ -50,8 +50,8 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 		web.OnHabChanged(state, fields)
 		recordHabEvent(ctx, journalWorker, state, fields)
 	}, logger)
-	ivusClient := ivus.New(c, web.Snapshot)
-	voiceWorker := voice.New(c.QueueSize, ivusClient.Forward, logger)
+	assistantClient := assistant.New(c, web.Snapshot)
+	voiceWorker := voice.New(c.QueueSize, assistantClient.Forward, logger)
 	web.SetCommands(webserver.Commands{StartVoice: habDevice.StartVoice, StopVoice: habDevice.StopVoice,
 		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo})
 	for _, suffix := range []string{"/data", "/info", "/signal"} {

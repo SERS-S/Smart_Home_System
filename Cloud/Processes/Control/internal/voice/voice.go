@@ -41,7 +41,7 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 			if w.forward != nil {
 				if err := w.forward(ctx, *message.Text); err != nil && ctx.Err() == nil {
-					w.logger.Warn("IVUS forwarding failed", "error", err)
+					w.logger.Warn("ASSISTANT forwarding failed", "error", err)
 				}
 			}
 		}

@@ -56,18 +56,18 @@ func (r *Runtime) Prepare() error {
 	}
 	cli, err := exec.LookPath(c.MosquittoPub)
 	if err != nil {
-		return fmt.Errorf("IVUS_MOSQUITTO_PUB is unavailable; supply an installed mosquitto_pub path")
+		return fmt.Errorf("ASSISTANT_MOSQUITTO_PUB is unavailable; supply an installed mosquitto_pub path")
 	}
 	if err := privateFile(c.Join("openclaw", "workspace", "AGENTS.md"), []byte(prompt.System)); err != nil {
 		return err
 	}
 	values := map[string]string{
-		"IVUS_MODULE_ROOT": c.Root, "IVUS_MOSQUITTO_PUB": cli, "IVUS_MOTOR_TOPIC": c.MotorTopic,
-		"IVUS_MQTT_HOST": c.MQTTHost, "IVUS_MQTT_PORT": strconv.Itoa(c.MQTTPort),
-		"IVUS_MQTT_USERNAME": c.MQTTUsername, "IVUS_MQTT_PASSWORD": c.MQTTPassword,
+		"ASSISTANT_MODULE_ROOT": c.Root, "ASSISTANT_MOSQUITTO_PUB": cli, "ASSISTANT_MOTOR_TOPIC": c.MotorTopic,
+		"ASSISTANT_MQTT_HOST": c.MQTTHost, "ASSISTANT_MQTT_PORT": strconv.Itoa(c.MQTTPort),
+		"ASSISTANT_MQTT_USERNAME": c.MQTTUsername, "ASSISTANT_MQTT_PASSWORD": c.MQTTPassword,
 	}
 	var env strings.Builder
-	for _, key := range []string{"IVUS_MODULE_ROOT", "IVUS_MOSQUITTO_PUB", "IVUS_MOTOR_TOPIC", "IVUS_MQTT_HOST", "IVUS_MQTT_PORT", "IVUS_MQTT_USERNAME", "IVUS_MQTT_PASSWORD"} {
+	for _, key := range []string{"ASSISTANT_MODULE_ROOT", "ASSISTANT_MOSQUITTO_PUB", "ASSISTANT_MOTOR_TOPIC", "ASSISTANT_MQTT_HOST", "ASSISTANT_MQTT_PORT", "ASSISTANT_MQTT_USERNAME", "ASSISTANT_MQTT_PASSWORD"} {
 		fmt.Fprintf(&env, "%s=%s\n", key, shellQuote(values[key]))
 	}
 	if err := privateFile(c.Join("openclaw", "generated", "mqtt.env"), []byte(env.String())); err != nil {
@@ -76,7 +76,7 @@ func (r *Runtime) Prepare() error {
 	if !c.ModelConfigured() {
 		return nil
 	}
-	model := map[string]any{"id": c.Model, "name": "IVUS model", "input": []string{"text"}}
+	model := map[string]any{"id": c.Model, "name": "ASSISTANT model", "input": []string{"text"}}
 	if c.ContextWindow > 0 {
 		model["contextWindow"] = c.ContextWindow
 	}
@@ -91,13 +91,13 @@ func (r *Runtime) Prepare() error {
 	}
 	document := map[string]any{
 		"gateway": map[string]any{"mode": "local", "bind": "loopback", "port": c.GatewayPort,
-			"auth":      map[string]any{"mode": "token", "token": "${IVUS_GATEWAY_TOKEN}"},
+			"auth":      map[string]any{"mode": "token", "token": "${ASSISTANT_GATEWAY_TOKEN}"},
 			"controlUi": map[string]any{"enabled": false},
 			"http":      map[string]any{"endpoints": map[string]any{"chatCompletions": map[string]bool{"enabled": true}}}},
 		"models": map[string]any{"mode": "replace", "providers": map[string]any{
-			"ivus-provider": map[string]any{"baseUrl": c.ProviderURL, "apiKey": "${IVUS_LLM_API_KEY}", "api": c.APIStyle, "models": []any{model}}}},
+			"assistant-provider": map[string]any{"baseUrl": c.ProviderURL, "apiKey": "${ASSISTANT_LLM_API_KEY}", "api": c.APIStyle, "models": []any{model}}}},
 		"agents": map[string]any{"defaults": map[string]any{
-			"workspace": c.Join("openclaw", "workspace"), "model": map[string]string{"primary": "ivus-provider/" + c.Model},
+			"workspace": c.Join("openclaw", "workspace"), "model": map[string]string{"primary": "assistant-provider/" + c.Model},
 			"skipBootstrap": true, "maxConcurrent": 1, "timeoutSeconds": int(c.AgentTimeout.Seconds()),
 			"elevatedDefault": "off", "verboseDefault": "off"}},
 		"tools": map[string]any{"profile": "full", "allow": []string{"read", "exec"},
@@ -146,7 +146,7 @@ func (r *Runtime) Env() []string {
 		"NODE_COMPILE_CACHE=" + c.Join(".cache", "node"),
 		"TMPDIR=" + c.Join(".cache", "tmp"),
 		"XDG_CACHE_HOME=" + c.Join(".cache", "xdg"),
-		"IVUS_LLM_API_KEY=" + c.APIKey, "IVUS_GATEWAY_TOKEN=" + c.GatewayToken,
+		"ASSISTANT_LLM_API_KEY=" + c.APIKey, "ASSISTANT_GATEWAY_TOKEN=" + c.GatewayToken,
 	}
 	return result
 }
@@ -178,7 +178,7 @@ func (r *Runtime) Validate(ctx context.Context) error {
 
 func (r *Runtime) Run(ctx context.Context) error {
 	if !r.cfg.ModelConfigured() {
-		r.logger.Warn("IVUS model is unconfigured; fill IVUS_LLM_* and IVUS_GATEWAY_TOKEN and rebuild")
+		r.logger.Warn("ASSISTANT model is unconfigured; fill ASSISTANT_LLM_* and ASSISTANT_GATEWAY_TOKEN and rebuild")
 		<-ctx.Done()
 		return nil
 	}

@@ -41,20 +41,20 @@ func (t Topics) Subscriptions() []string {
 }
 
 type Config struct {
-	MQTTAddress, ClientID, HTTPAddress     string
-	QoS                                    byte
-	QueueSize                              int
-	HistoryPoints, JournalLimit            int
-	PublishTimeout, HTTPTimeout            time.Duration
-	ShutdownTimeout, ReconnectInterval     time.Duration
-	KeepAlive                              time.Duration
-	HabRetry, MotorRetry                   Retry
-	Audio                                  Audio
-	LightID, TemperatureID, MotorID, HabID string
-	Topics                                 Topics
-	IvusEnabled                            bool
-	IvusSocketPath                         string
-	IvusWriteTimeout, IvusDedupWindow      time.Duration
+	MQTTAddress, ClientID, HTTPAddress          string
+	QoS                                         byte
+	QueueSize                                   int
+	HistoryPoints, JournalLimit                 int
+	PublishTimeout, HTTPTimeout                 time.Duration
+	ShutdownTimeout, ReconnectInterval          time.Duration
+	KeepAlive                                   time.Duration
+	HabRetry, MotorRetry                        Retry
+	Audio                                       Audio
+	LightID, TemperatureID, MotorID, HabID      string
+	Topics                                      Topics
+	AssistantEnabled                            bool
+	AssistantSocketPath                         string
+	AssistantWriteTimeout, AssistantDedupWindow time.Duration
 }
 
 // Parse accepts only the settings explicitly selected by CMake, not the whole .env.
@@ -97,19 +97,19 @@ func Parse(compiled string) (Config, error) {
 	c.ClientID = text("CONTROL_MQTT_CLIENT_ID")
 	c.QoS = byte(number("CONTROL_MQTT_QOS", 0, 2))
 	c.QueueSize = number("CONTROL_QUEUE_SIZE", 1, 65536)
-	if value := values["CONTROL_IVUS_ENABLED"]; value != "" {
+	if value := values["CONTROL_ASSISTANT_ENABLED"]; value != "" {
 		var err error
-		c.IvusEnabled, err = strconv.ParseBool(value)
+		c.AssistantEnabled, err = strconv.ParseBool(value)
 		if err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("CONTROL_IVUS_ENABLED must be true or false")
+			firstErr = fmt.Errorf("CONTROL_ASSISTANT_ENABLED must be true or false")
 		}
-		if c.IvusEnabled {
-			c.IvusSocketPath = text("CONTROL_IVUS_SOCKET_PATH")
-			if !filepath.IsAbs(c.IvusSocketPath) && firstErr == nil {
-				firstErr = fmt.Errorf("CONTROL_IVUS_SOCKET_PATH must be absolute after CMake configuration")
+		if c.AssistantEnabled {
+			c.AssistantSocketPath = text("CONTROL_ASSISTANT_SOCKET_PATH")
+			if !filepath.IsAbs(c.AssistantSocketPath) && firstErr == nil {
+				firstErr = fmt.Errorf("CONTROL_ASSISTANT_SOCKET_PATH must be absolute after CMake configuration")
 			}
-			c.IvusWriteTimeout = time.Duration(number("CONTROL_IVUS_WRITE_TIMEOUT_MS", 1, 60000)) * time.Millisecond
-			c.IvusDedupWindow = time.Duration(number("CONTROL_IVUS_DEDUP_WINDOW_MS", 0, 60000)) * time.Millisecond
+			c.AssistantWriteTimeout = time.Duration(number("CONTROL_ASSISTANT_WRITE_TIMEOUT_MS", 1, 60000)) * time.Millisecond
+			c.AssistantDedupWindow = time.Duration(number("CONTROL_ASSISTANT_DEDUP_WINDOW_MS", 0, 60000)) * time.Millisecond
 		}
 	}
 	c.HistoryPoints = number("CONTROL_HISTORY_POINTS", 1, 10000)

@@ -1,5 +1,5 @@
 {
-  "name": "ivus-openclaw-runtime",
+  "name": "assistant-openclaw-runtime",
   "private": true,
   "dependencies": {
     "openclaw": "2026.11.5"

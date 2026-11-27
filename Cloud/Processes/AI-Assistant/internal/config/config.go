@@ -16,15 +16,15 @@ import (
 // Keys is the allowlist embedded by the module-local build helper. Other
 // services' keys and SSH deployment credentials are never included.
 var Keys = []string{
-	"IVUS_ENABLED", "IVUS_SOCKET_PATH", "IVUS_MAX_TEXT_RUNES", "IVUS_MAX_FRAME_BYTES",
-	"IVUS_QUEUE_SIZE", "IVUS_MAX_CONNECTIONS", "IVUS_SENSOR_MAX_AGE_SECONDS",
-	"IVUS_AGENT_TIMEOUT_SECONDS", "IVUS_GATEWAY_START_TIMEOUT_SECONDS",
-	"IVUS_SCRIPT_TIMEOUT_SECONDS", "IVUS_SHUTDOWN_TIMEOUT_SECONDS",
-	"IVUS_GATEWAY_PORT", "IVUS_GATEWAY_TOKEN", "IVUS_LLM_BASE_URL", "IVUS_LLM_MODEL",
-	"IVUS_LLM_API_KEY", "IVUS_LLM_API_STYLE", "IVUS_LLM_CONTEXT_WINDOW",
-	"IVUS_LLM_MAX_OUTPUT_TOKENS", "IVUS_RATE_LIMIT_PER_MINUTE",
-	"IVUS_REQUEST_CACHE_ENTRIES", "IVUS_REQUEST_CACHE_TTL_SECONDS",
-	"IVUS_MOSQUITTO_PUB", "IVUS_MQTT_USERNAME", "IVUS_MQTT_PASSWORD",
+	"ASSISTANT_ENABLED", "ASSISTANT_SOCKET_PATH", "ASSISTANT_MAX_TEXT_RUNES", "ASSISTANT_MAX_FRAME_BYTES",
+	"ASSISTANT_QUEUE_SIZE", "ASSISTANT_MAX_CONNECTIONS", "ASSISTANT_SENSOR_MAX_AGE_SECONDS",
+	"ASSISTANT_AGENT_TIMEOUT_SECONDS", "ASSISTANT_GATEWAY_START_TIMEOUT_SECONDS",
+	"ASSISTANT_SCRIPT_TIMEOUT_SECONDS", "ASSISTANT_SHUTDOWN_TIMEOUT_SECONDS",
+	"ASSISTANT_GATEWAY_PORT", "ASSISTANT_GATEWAY_TOKEN", "ASSISTANT_LLM_BASE_URL", "ASSISTANT_LLM_MODEL",
+	"ASSISTANT_LLM_API_KEY", "ASSISTANT_LLM_API_STYLE", "ASSISTANT_LLM_CONTEXT_WINDOW",
+	"ASSISTANT_LLM_MAX_OUTPUT_TOKENS", "ASSISTANT_RATE_LIMIT_PER_MINUTE",
+	"ASSISTANT_REQUEST_CACHE_ENTRIES", "ASSISTANT_REQUEST_CACHE_TTL_SECONDS",
+	"ASSISTANT_MOSQUITTO_PUB", "ASSISTANT_MQTT_USERNAME", "ASSISTANT_MQTT_PASSWORD",
 	"MOSQUITTO_HOST", "MOSQUITTO_PORT", "CONTROL_TOPIC_MOTOR",
 }
 
@@ -83,43 +83,43 @@ func FromValues(root string, v map[string]string) (Config, error) {
 		}
 		return value
 	}
-	c.Enabled, err = strconv.ParseBool(v["IVUS_ENABLED"])
+	c.Enabled, err = strconv.ParseBool(v["ASSISTANT_ENABLED"])
 	if err != nil {
-		first = fmt.Errorf("IVUS_ENABLED must be true or false")
+		first = fmt.Errorf("ASSISTANT_ENABLED must be true or false")
 	}
-	relative := text("IVUS_SOCKET_PATH")
+	relative := text("ASSISTANT_SOCKET_PATH")
 	if filepath.IsAbs(relative) {
 		c.SocketPath = filepath.Clean(relative)
 	} else {
 		c.SocketPath = c.Join(relative)
 	}
 	if !Within(c.Root, c.SocketPath) || len([]byte(c.SocketPath)) > 103 {
-		first = fmt.Errorf("IVUS_SOCKET_PATH must remain inside the module and fit a UNIX socket path (103 bytes)")
+		first = fmt.Errorf("ASSISTANT_SOCKET_PATH must remain inside the module and fit a UNIX socket path (103 bytes)")
 	}
-	c.MaxTextRunes = number("IVUS_MAX_TEXT_RUNES", 1, 65536)
-	c.MaxFrameBytes = number("IVUS_MAX_FRAME_BYTES", 1024, 1048576)
-	c.QueueSize = number("IVUS_QUEUE_SIZE", 1, 1024)
-	c.MaxConnections = number("IVUS_MAX_CONNECTIONS", 1, 128)
-	c.SensorMaxAge = time.Duration(number("IVUS_SENSOR_MAX_AGE_SECONDS", 1, 86400)) * time.Second
-	c.AgentTimeout = time.Duration(number("IVUS_AGENT_TIMEOUT_SECONDS", 1, 600)) * time.Second
-	c.GatewayStartTimeout = time.Duration(number("IVUS_GATEWAY_START_TIMEOUT_SECONDS", 1, 300)) * time.Second
-	c.ScriptTimeout = time.Duration(number("IVUS_SCRIPT_TIMEOUT_SECONDS", 1, 300)) * time.Second
-	c.ShutdownTimeout = time.Duration(number("IVUS_SHUTDOWN_TIMEOUT_SECONDS", 1, 60)) * time.Second
-	c.GatewayPort = number("IVUS_GATEWAY_PORT", 1, 65535)
-	c.GatewayToken = text("IVUS_GATEWAY_TOKEN")
-	c.ProviderURL = text("IVUS_LLM_BASE_URL")
-	c.Model = text("IVUS_LLM_MODEL")
-	c.APIKey = text("IVUS_LLM_API_KEY")
-	c.APIStyle = text("IVUS_LLM_API_STYLE")
+	c.MaxTextRunes = number("ASSISTANT_MAX_TEXT_RUNES", 1, 65536)
+	c.MaxFrameBytes = number("ASSISTANT_MAX_FRAME_BYTES", 1024, 1048576)
+	c.QueueSize = number("ASSISTANT_QUEUE_SIZE", 1, 1024)
+	c.MaxConnections = number("ASSISTANT_MAX_CONNECTIONS", 1, 128)
+	c.SensorMaxAge = time.Duration(number("ASSISTANT_SENSOR_MAX_AGE_SECONDS", 1, 86400)) * time.Second
+	c.AgentTimeout = time.Duration(number("ASSISTANT_AGENT_TIMEOUT_SECONDS", 1, 600)) * time.Second
+	c.GatewayStartTimeout = time.Duration(number("ASSISTANT_GATEWAY_START_TIMEOUT_SECONDS", 1, 300)) * time.Second
+	c.ScriptTimeout = time.Duration(number("ASSISTANT_SCRIPT_TIMEOUT_SECONDS", 1, 300)) * time.Second
+	c.ShutdownTimeout = time.Duration(number("ASSISTANT_SHUTDOWN_TIMEOUT_SECONDS", 1, 60)) * time.Second
+	c.GatewayPort = number("ASSISTANT_GATEWAY_PORT", 1, 65535)
+	c.GatewayToken = text("ASSISTANT_GATEWAY_TOKEN")
+	c.ProviderURL = text("ASSISTANT_LLM_BASE_URL")
+	c.Model = text("ASSISTANT_LLM_MODEL")
+	c.APIKey = text("ASSISTANT_LLM_API_KEY")
+	c.APIStyle = text("ASSISTANT_LLM_API_STYLE")
 	if c.APIStyle != "openai-completions" && c.APIStyle != "openai-responses" {
-		first = fmt.Errorf("IVUS_LLM_API_STYLE must be openai-completions or openai-responses")
+		first = fmt.Errorf("ASSISTANT_LLM_API_STYLE must be openai-completions or openai-responses")
 	}
-	c.ContextWindow = number("IVUS_LLM_CONTEXT_WINDOW", 0, 2000000)
-	c.MaxOutputTokens = number("IVUS_LLM_MAX_OUTPUT_TOKENS", 0, 1000000)
-	c.RatePerMinute = number("IVUS_RATE_LIMIT_PER_MINUTE", 1, 600)
-	c.CacheEntries = number("IVUS_REQUEST_CACHE_ENTRIES", 1, 100000)
-	c.CacheTTL = time.Duration(number("IVUS_REQUEST_CACHE_TTL_SECONDS", 1, 604800)) * time.Second
-	c.MosquittoPub = text("IVUS_MOSQUITTO_PUB")
+	c.ContextWindow = number("ASSISTANT_LLM_CONTEXT_WINDOW", 0, 2000000)
+	c.MaxOutputTokens = number("ASSISTANT_LLM_MAX_OUTPUT_TOKENS", 0, 1000000)
+	c.RatePerMinute = number("ASSISTANT_RATE_LIMIT_PER_MINUTE", 1, 600)
+	c.CacheEntries = number("ASSISTANT_REQUEST_CACHE_ENTRIES", 1, 100000)
+	c.CacheTTL = time.Duration(number("ASSISTANT_REQUEST_CACHE_TTL_SECONDS", 1, 604800)) * time.Second
+	c.MosquittoPub = text("ASSISTANT_MOSQUITTO_PUB")
 	c.MQTTHost = text("MOSQUITTO_HOST")
 	c.MQTTPort = number("MOSQUITTO_PORT", 1, 65535)
 	if c.MQTTHost == "0.0.0.0" {
@@ -128,7 +128,7 @@ func FromValues(root string, v map[string]string) (Config, error) {
 	if c.MQTTHost == "::" {
 		c.MQTTHost = "::1"
 	}
-	c.MQTTUsername, c.MQTTPassword = v["IVUS_MQTT_USERNAME"], v["IVUS_MQTT_PASSWORD"]
+	c.MQTTUsername, c.MQTTPassword = v["ASSISTANT_MQTT_USERNAME"], v["ASSISTANT_MQTT_PASSWORD"]
 	c.MotorTopic = text("CONTROL_TOPIC_MOTOR")
 	if strings.ContainsAny(c.MotorTopic, "+#\x00\r\n") || strings.HasSuffix(c.MotorTopic, "/") {
 		first = fmt.Errorf("CONTROL_TOPIC_MOTOR must be a literal MQTT prefix")
@@ -136,7 +136,7 @@ func FromValues(root string, v map[string]string) (Config, error) {
 	if !Placeholder(c.ProviderURL) {
 		parsed, err := url.Parse(c.ProviderURL)
 		if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-			first = fmt.Errorf("invalid IVUS_LLM_BASE_URL")
+			first = fmt.Errorf("invalid ASSISTANT_LLM_BASE_URL")
 		}
 	}
 	return c, first

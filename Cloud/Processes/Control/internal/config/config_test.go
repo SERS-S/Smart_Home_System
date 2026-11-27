@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -56,5 +57,26 @@ func TestInvalidConfiguration(t *testing.T) {
 				t.Fatal("invalid configuration accepted")
 			}
 		})
+	}
+}
+
+func TestAssistantSettings(t *testing.T) {
+	v := values(t)
+	path := filepath.Join(t.TempDir(), "assistant.sock")
+	v["CONTROL_ASSISTANT_ENABLED"] = "true"
+	v["CONTROL_ASSISTANT_SOCKET_PATH"] = path
+	v["CONTROL_ASSISTANT_WRITE_TIMEOUT_MS"] = "1000"
+	v["CONTROL_ASSISTANT_DEDUP_WINDOW_MS"] = "3000"
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.AssistantEnabled || c.AssistantSocketPath != path ||
+		c.AssistantWriteTimeout != time.Second || c.AssistantDedupWindow != 3*time.Second {
+		t.Fatal("incorrect assistant forwarding configuration")
 	}
 }

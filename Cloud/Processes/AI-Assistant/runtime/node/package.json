@@ -1,5 +1,5 @@
 {
-  "name": "ivus-local-node",
+  "name": "assistant-local-node",
   "private": true,
   "dependencies": {
     "node": "24.22.3"

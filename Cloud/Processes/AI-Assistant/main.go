@@ -18,7 +18,7 @@ var compiledConfig string
 
 func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	if !c.Enabled {
-		logger.Info("IVUS is disabled")
+		logger.Info("ASSISTANT is disabled")
 		return nil
 	}
 	if err := os.MkdirAll(c.Join(".runtime"), 0700); err != nil {
@@ -30,7 +30,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another IVUS process owns this module")
+		return fmt.Errorf("another ASSISTANT process owns this module")
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	ctx, cancel := context.WithCancel(ctx)
@@ -76,7 +76,7 @@ func main() {
 		if *prepareOnly {
 			err = openclaw.NewRuntime(settings, openclaw.New(settings), logger).Prepare()
 			if err != nil {
-				logger.Error("IVUS prepare failed", "error", err)
+				logger.Error("ASSISTANT prepare failed", "error", err)
 				os.Exit(1)
 			}
 			return
@@ -86,7 +86,7 @@ func main() {
 		err = run(ctx, settings, logger)
 	}
 	if err != nil {
-		logger.Error("IVUS stopped", "error", err)
+		logger.Error("ASSISTANT stopped", "error", err)
 		os.Exit(1)
 	}
 }

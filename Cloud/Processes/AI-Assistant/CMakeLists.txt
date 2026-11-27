@@ -19,13 +19,13 @@ if(NOT EXISTS "${ai_cache}/mosquitto-2.1.2/client/pub_client.c")
     endif()
 endif()
 set(client_source "${ai_cache}/mosquitto-2.1.2")
-add_executable(shs_ivus_mosquitto_pub
+add_executable(shs_assistant_mosquitto_pub
     "${client_source}/client/pub_client.c" "${client_source}/client/pub_shared.c"
     "${client_source}/client/client_shared.c" "${client_source}/client/client_props.c")
-target_compile_definitions(shs_ivus_mosquitto_pub PRIVATE CMAKE VERSION="2.1.2" WITH_THREADING WITH_UNIX_SOCKETS)
-target_include_directories(shs_ivus_mosquitto_pub PRIVATE "${client_source}" "${client_source}/client")
-target_link_libraries(shs_ivus_mosquitto_pub PRIVATE libmosquitto_static libmosquitto_common Threads::Threads)
-set_target_properties(shs_ivus_mosquitto_pub PROPERTIES
+target_compile_definitions(shs_assistant_mosquitto_pub PRIVATE CMAKE VERSION="2.1.2" WITH_THREADING WITH_UNIX_SOCKETS)
+target_include_directories(shs_assistant_mosquitto_pub PRIVATE "${client_source}" "${client_source}/client")
+target_link_libraries(shs_assistant_mosquitto_pub PRIVATE libmosquitto_static libmosquitto_common Threads::Threads)
+set_target_properties(shs_assistant_mosquitto_pub PROPERTIES
     OUTPUT_NAME mosquitto_pub RUNTIME_OUTPUT_DIRECTORY "${ai_package}/bin")
 
 add_custom_target(shs_cloud_ai-assistant ALL
@@ -37,7 +37,7 @@ add_custom_target(shs_cloud_ai-assistant ALL
         -output "${CMAKE_BINARY_DIR}/shs_cloud_ai-assistant"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/shs_cloud_ai-assistant" "${ai_package}/shs_cloud_ai-assistant"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    DEPENDS shs_ivus_mosquitto_pub
+    DEPENDS shs_assistant_mosquitto_pub
     BYPRODUCTS "${CMAKE_BINARY_DIR}/shs_cloud_ai-assistant"
     VERBATIM)
 install(DIRECTORY "${ai_package}/" DESTINATION lib/smart-home/ai-assistant USE_SOURCE_PERMISSIONS)

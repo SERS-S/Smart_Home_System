@@ -1,4 +1,4 @@
-// Package protocol defines the one-way Control -> IVUS UNIX-socket envelope.
+// Package protocol defines the one-way Control -> ASSISTANT UNIX-socket envelope.
 package protocol
 
 import (
@@ -41,13 +41,13 @@ type Request struct {
 	Curtain   Curtain   `json:"curtain"`
 }
 
-// HasWakeWord accepts the separate Cyrillic word Ивус in any case.
-// Latin aliases and embedded fragments such as мойИвус or Ивус123 do not wake it.
+// HasWakeWord accepts the separate Cyrillic word Ассистент in any case.
+// Latin aliases and embedded fragments such as мойАссистент or Ассистент123 do not wake it.
 func HasWakeWord(text string) bool {
 	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
 	}) {
-		if strings.EqualFold(word, "ивус") {
+		if strings.EqualFold(word, "ассистент") {
 			return true
 		}
 	}

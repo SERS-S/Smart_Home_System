@@ -74,20 +74,20 @@ func (s *Service) Worker(ctx context.Context) {
 				}
 			}
 			if time.Since(request.Timestamp) > s.cfg.AgentTimeout {
-				s.logger.Warn("IVUS request expired in queue", "request_id", request.RequestID)
+				s.logger.Warn("ASSISTANT request expired in queue", "request_id", request.RequestID)
 				continue
 			}
 			if !s.agent.Ready() {
-				s.logger.Warn("IVUS agent is not configured or unavailable", "request_id", request.RequestID)
+				s.logger.Warn("ASSISTANT agent is not configured or unavailable", "request_id", request.RequestID)
 				continue
 			}
 			fresh, err := s.store.Begin(request)
 			if err != nil {
-				s.logger.Error("IVUS request rejected", "request_id", request.RequestID, "error", err)
+				s.logger.Error("ASSISTANT request rejected", "request_id", request.RequestID, "error", err)
 				continue
 			}
 			if !fresh {
-				s.logger.Info("IVUS duplicate request ignored", "request_id", request.RequestID)
+				s.logger.Info("ASSISTANT duplicate request ignored", "request_id", request.RequestID)
 				continue
 			}
 			last = time.Now()
@@ -116,7 +116,7 @@ func (s *Service) process(parent context.Context, request protocol.Request) {
 	_ = os.Remove(filepath.Join(turn, "permit"))
 	if err != nil {
 		s.failed(request.RequestID, "agent_failed")
-		s.logger.Warn("IVUS agent request failed", "request_id", request.RequestID, "error", err, "duration", time.Since(started))
+		s.logger.Warn("ASSISTANT agent request failed", "request_id", request.RequestID, "error", err, "duration", time.Since(started))
 		return
 	}
 	if strings.TrimSpace(answer) == "" {
@@ -124,18 +124,18 @@ func (s *Service) process(parent context.Context, request protocol.Request) {
 		return
 	}
 	if err := s.store.Finish(request.RequestID, "completed"); err != nil {
-		s.logger.Error("IVUS completion could not be recorded", "request_id", request.RequestID)
+		s.logger.Error("ASSISTANT completion could not be recorded", "request_id", request.RequestID)
 		return
 	}
 	if _, err := fmt.Fprintln(s.output, strings.TrimSpace(answer)); err != nil {
-		s.logger.Error("IVUS stdout failed", "request_id", request.RequestID)
+		s.logger.Error("ASSISTANT stdout failed", "request_id", request.RequestID)
 		return
 	}
-	s.logger.Info("IVUS request completed", "request_id", request.RequestID, "duration", time.Since(started))
+	s.logger.Info("ASSISTANT request completed", "request_id", request.RequestID, "duration", time.Since(started))
 }
 func (s *Service) failed(id, code string) {
 	if err := s.store.Finish(id, code); err != nil {
-		s.logger.Error("IVUS failure could not be recorded", "request_id", id)
+		s.logger.Error("ASSISTANT failure could not be recorded", "request_id", id)
 	}
 }
 
@@ -149,15 +149,15 @@ func (s *Service) Serve(ctx context.Context) error {
 	}
 	if info, err := os.Lstat(s.cfg.SocketPath); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("refusing to replace non-socket IVUS path")
+			return fmt.Errorf("refusing to replace non-socket ASSISTANT path")
 		}
 		connection, err := net.DialTimeout("unix", s.cfg.SocketPath, time.Second)
 		if err == nil {
 			connection.Close()
-			return fmt.Errorf("another IVUS process is listening")
+			return fmt.Errorf("another ASSISTANT process is listening")
 		}
 		if !errors.Is(err, syscall.ECONNREFUSED) {
-			return fmt.Errorf("cannot inspect existing IVUS socket: %w", err)
+			return fmt.Errorf("cannot inspect existing ASSISTANT socket: %w", err)
 		}
 		if err := os.Remove(s.cfg.SocketPath); err != nil {
 			return err
@@ -177,7 +177,7 @@ func (s *Service) Serve(ctx context.Context) error {
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
 	slots := make(chan struct{}, s.cfg.MaxConnections)
-	s.logger.Info("IVUS listening on UNIX socket", "path", s.cfg.SocketPath)
+	s.logger.Info("ASSISTANT listening on UNIX socket", "path", s.cfg.SocketPath)
 	for {
 		connection, err := listener.AcceptUnix()
 		if err != nil {
@@ -201,20 +201,20 @@ func (s *Service) Serve(ctx context.Context) error {
 				for scanner.Scan() {
 					request, err := protocol.Decode(scanner.Bytes(), s.cfg.MaxTextRunes)
 					if err != nil {
-						s.logger.Warn("Invalid IVUS frame", "error", err)
+						s.logger.Warn("Invalid ASSISTANT frame", "error", err)
 						continue
 					}
 					if err := s.Submit(ctx, request); err != nil && ctx.Err() == nil {
-						s.logger.Warn("IVUS frame rejected", "error", err)
+						s.logger.Warn("ASSISTANT frame rejected", "error", err)
 					}
 				}
 				if err := scanner.Err(); err != nil && ctx.Err() == nil {
-					s.logger.Warn("IVUS socket read failed", "error", err)
+					s.logger.Warn("ASSISTANT socket read failed", "error", err)
 				}
 			}()
 		default:
 			connection.Close()
-			s.logger.Warn("IVUS connection limit reached")
+			s.logger.Warn("ASSISTANT connection limit reached")
 		}
 	}
 }

@@ -1,4 +1,4 @@
-package ivus
+package assistant
 
 import (
 	"context"
@@ -14,12 +14,12 @@ import (
 )
 
 func TestWakeWord(t *testing.T) {
-	for _, text := range []string{"Ивус", "ИВУС, привет", "ивус!", "что такое MQTT, иВуС?"} {
+	for _, text := range []string{"Ассистент", "АССИСТЕНТ, привет", "ассистент!", "что такое MQTT, аСсИсТеНт?"} {
 		if !HasWakeWord(text) {
 			t.Errorf("did not wake: %s", text)
 		}
 	}
-	for _, text := range []string{"привет", "Ivus", "IVUS", "ivus", "iVuS", "мойИвус", "Ивус123", "ивус_foo", "Івус", "Ивуc"} {
+	for _, text := range []string{"привет", "Assistant", "ASSISTANT", "assistant", "aSsIsTaNt", "мойАссистент", "Ассистент123", "ассистент_foo", "Aссистент", "Ассиcтент"} {
 		if HasWakeWord(text) {
 			t.Errorf("unexpected wake: %s", text)
 		}
@@ -27,7 +27,7 @@ func TestWakeWord(t *testing.T) {
 }
 
 func TestForwardOneWayWithFreshSnapshotsAndDuplicateWindow(t *testing.T) {
-	path := fmt.Sprintf(".ivus-%d.sock", time.Now().UnixNano())
+	path := fmt.Sprintf(".assistant-%d.sock", time.Now().UnixNano())
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: path})
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +54,8 @@ func TestForwardOneWayWithFreshSnapshotsAndDuplicateWindow(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() { listener.Close(); <-done })
-	c := config.Config{IvusEnabled: true, IvusSocketPath: path, IvusWriteTimeout: time.Second,
-		IvusDedupWindow: time.Minute, QueueSize: 8, HabID: "hab-01"}
+	c := config.Config{AssistantEnabled: true, AssistantSocketPath: path, AssistantWriteTimeout: time.Second,
+		AssistantDedupWindow: time.Minute, QueueSize: 8, HabID: "hab-01"}
 	state := webserver.State{MQTTConnected: true}
 	value, unit, measured := 345.7, "lux", time.Now().UTC()
 	state.Light.Illuminance, state.Light.Unit, state.Light.Timestamp = &value, &unit, &measured
@@ -66,12 +66,12 @@ func TestForwardOneWayWithFreshSnapshotsAndDuplicateWindow(t *testing.T) {
 	client := New(c, func() webserver.State { return state })
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, text := range []string{"Без обращения", "Ivus, привет", "мойИвус", "ивус123"} {
+	for _, text := range []string{"Без обращения", "Assistant, привет", "мойАссистент", "ассистент123"} {
 		if err := client.Forward(ctx, text); err != nil {
 			t.Fatal(err)
 		}
 	}
-	text := "иВуС,  какой свет за окном?"
+	text := "аСсИсТеНт,  какой свет за окном?"
 	if err := client.Forward(ctx, text); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestForwardOneWayWithFreshSnapshotsAndDuplicateWindow(t *testing.T) {
 		t.Fatal("incorrect snapshot")
 	}
 	state.MQTTConnected = false
-	if err := client.Forward(ctx, "Ивус, другой вопрос"); err != nil {
+	if err := client.Forward(ctx, "Ассистент, другой вопрос"); err != nil {
 		t.Fatal(err)
 	}
 	second := receive(t, frames)
@@ -91,7 +91,7 @@ func TestForwardOneWayWithFreshSnapshotsAndDuplicateWindow(t *testing.T) {
 		t.Fatal("new request reused stale state or identity")
 	}
 	// Duplicates can be separated by other utterances inside the window.
-	if err := client.Forward(ctx, "ИВУС, какой свет за окном?"); err != nil {
+	if err := client.Forward(ctx, "АССИСТЕНТ, какой свет за окном?"); err != nil {
 		t.Fatal(err)
 	}
 	select {

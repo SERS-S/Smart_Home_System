@@ -41,7 +41,7 @@ func main() {
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "IVUS build failed:", err)
+		fmt.Fprintln(os.Stderr, "ASSISTANT build failed:", err)
 		os.Exit(1)
 	}
 }
