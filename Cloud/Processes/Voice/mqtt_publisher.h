@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -14,8 +15,6 @@ namespace voice
     constexpr const char* DATA_TOPIC = "voice/home/data";
     using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
-    // Empty recognition results are not events. Always emit our own schema,
-    // even if Vosk is configured to return word timings or confidence values.
     inline std::string recognition_payload(const std::string& result)
     {
         Json source(cJSON_ParseWithLength(result.data(), result.size()), &cJSON_Delete);
@@ -53,6 +52,7 @@ namespace voice
 
         std::unique_ptr<mosquitto, decltype(&mosquitto_destroy)> client_{
             nullptr, &mosquitto_destroy};
+        std::mutex publish_mutex_;
 
         static void check(int result, const char* operation)
         {
@@ -94,14 +94,12 @@ namespace voice
 
         void publish_result(const std::string& result)
         {
+            std::lock_guard<std::mutex> lock(publish_mutex_);
             const std::string payload = recognition_payload(result);
             if (payload.empty()) return;
 
-            // Speech commands must not be replayed to newly connected clients.
             const int result_code = mosquitto_publish(client_.get(), nullptr, DATA_TOPIC,
                 static_cast<int>(payload.size()), payload.data(), 1, false);
-            // This client library queues QoS 1 messages before attempting
-            // the write. Do not retry NO_CONN: reconnect will send that queue.
             if (result_code == MOSQ_ERR_NO_CONN) {
                 std::cerr << "Voice message queued until MQTT reconnects" << std::endl;
                 return;
