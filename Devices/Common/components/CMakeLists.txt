@@ -7,6 +7,7 @@ idf_component_register(
         "time_sync/time_sync.c"
         "publish_connection/publish_connection.c"
         "info/info.c"
+        "epaper_display/epaper_display.c"
 
     INCLUDE_DIRS
         "wifi_manager/include"
@@ -16,6 +17,7 @@ idf_component_register(
         "time_sync/include"
         "publish_connection/include"
         "info/include"
+        "epaper_display/include"
 
     REQUIRES
         esp_adc
@@ -27,4 +29,5 @@ idf_component_register(
         mqtt
         freertos
         cjson
+        esp_driver_spi
 )

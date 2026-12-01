@@ -11,4 +11,13 @@ void do_control(
 
 bool bits_is_set(void);
 
+void control_button_fsm(
+    bool (*condition)(void),
+    void (*single_click_cb)(void),
+    void (*double_click_cb)(void),
+    void (*hold_cb)(void)
+);
+
+void control_set_online(bool online);
+
 #endif

@@ -1,0 +1,4 @@
+dependencies:
+  espressif/mqtt: "*"
+  espressif/cjson: "*"
+  espressif/esp_websocket_client: "*"

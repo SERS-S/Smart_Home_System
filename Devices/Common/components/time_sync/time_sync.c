@@ -25,11 +25,15 @@ static void time_sync_notification_cb(struct timeval *tv)
 
 static void start_time_sync(void)
 {
+    // Moscow timezone: UTC+3
+    setenv("TZ", "MSK-3", 1);
+    tzset();
+
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
 
     esp_sntp_setservername(
         0,
-        "pool.ntp.org"
+        "ru.pool.ntp.org"
     );
 
     esp_sntp_set_time_sync_notification_cb(
