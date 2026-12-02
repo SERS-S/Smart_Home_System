@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "mic_sensor.c"
         "epaper_ui.c"
+        "voice_protocol.c"
     INCLUDE_DIRS 
         "."
     REQUIRES

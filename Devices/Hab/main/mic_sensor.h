@@ -32,6 +32,10 @@ void mic_deinit(void);
 esp_err_t mic_set_enabled(bool enable);
 bool mic_is_enabled(void);
 
+// Enable the low-frequency interference filter during noisy peripheral activity.
+// Switching is smoothed so it does not introduce clicks into the PCM stream.
+void mic_set_low_frequency_filter(bool enabled);
+
 /*
  * Снимает окно отсчётов и считает амплитуду звука.
  * Возвращает ESP_ERR_INVALID_STATE, если микрофон выключен или не инициализирован.

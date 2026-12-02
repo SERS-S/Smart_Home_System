@@ -2,6 +2,7 @@ package hab
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -84,6 +85,10 @@ func (d *Device) Run(ctx context.Context) {
 				d.tracker.Broker(*event.Online)
 				if *event.Online {
 					d.flushData(ctx)
+				} else {
+					d.tracker.Cancel()
+					d.state.Connected, d.state.ConnectionKnown = false, false
+					d.state.Recording, d.state.RequestedRecording = nil, nil
 				}
 			}
 			if event.Message != nil {
@@ -144,9 +149,10 @@ func (d *Device) request(ctx context.Context, request *device.Request) (device.R
 	if request.Action == "start" {
 		return d.start(ctx)
 	}
-	// The wire protocol has no operation_id or completion acknowledgement for stop.
+	// Stop keeps its existing {} payload; the device confirms the actual stopped
+	// state on /voice/state, including stops initiated by the physical button.
 	policy := config.Retry{Interval: d.cfg.HabRetry.Interval, Attempts: 1}
-	id, err := d.tracker.Start(ctx, "stop", d.cfg.Topics.Hab+"/voice/command/stop", policy, false,
+	id, err := d.tracker.Start(ctx, "stop", d.cfg.Topics.Hab+"/voice/command/stop", policy, true,
 		func(uint64) any { return struct{}{} })
 	if err == nil {
 		recording := false
@@ -192,11 +198,40 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 			return fmt.Errorf("invalid hab feedback")
 		}
 		d.state.Touch()
-		if *feedback.Completed && d.tracker.Matches(feedback.ID) && d.tracker.Snapshot().Action == "start" {
-			d.tracker.Confirm(feedback.ID)
-			recording := true
-			d.state.Recording = &recording
+		if d.tracker.Matches(feedback.ID) && d.tracker.Snapshot().Action == "start" {
+			if *feedback.Completed {
+				d.tracker.Confirm(feedback.ID)
+			} else {
+				d.tracker.Reject(feedback.ID, "hub rejected voice start")
+			}
+			d.state.Recording = device.Clone(feedback.Completed)
+			d.state.RequestedRecording = device.Clone(feedback.Completed)
 		}
+	case d.cfg.Topics.Hab + "/voice/state":
+		var status struct {
+			DeviceID  string `json:"device_id"`
+			Recording *bool  `json:"recording"`
+		}
+		if err := json.Unmarshal(m.Payload, &status); err != nil {
+			return err
+		}
+		if status.DeviceID != d.state.DeviceID || status.Recording == nil {
+			return fmt.Errorf("invalid hab voice state")
+		}
+		if m.Retained || !d.state.ConnectionKnown || !d.state.Connected {
+			return nil
+		}
+		if !*status.Recording {
+			operation := d.tracker.Snapshot()
+			if operation != nil && operation.Action == "stop" {
+				d.tracker.Confirm(operation.ID)
+			} else {
+				d.tracker.Cancel()
+			}
+		}
+		d.state.Recording = device.Clone(status.Recording)
+		d.state.RequestedRecording = device.Clone(status.Recording)
+		d.state.Touch()
 	default:
 		return fmt.Errorf("unexpected topic")
 	}

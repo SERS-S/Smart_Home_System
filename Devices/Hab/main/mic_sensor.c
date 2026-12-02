@@ -1,10 +1,12 @@
 #include "mic_sensor.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "esp_adc/adc_continuous.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -12,9 +14,11 @@
 #include "soc/soc_caps.h"
 
 #define MIC_PWR_SETTLE_MS       150
-#define MIC_CONT_SAMPLE_RATE_HZ 32000   // Аппаратный минимум ESP32 >= 20000 Гц; децимация 2:1 -> ровно 16000 Гц
-#define MIC_CONT_FRAME_SIZE     2048    // 1024 сырых отсчёта @ 32 кГц = 32 мс -> 512 PCM16 (1024 байта <= 3200)
-#define MIC_CONT_STORE_BUF_SIZE (MIC_CONT_FRAME_SIZE * 4)
+#define MIC_CONT_SAMPLE_RATE_HZ 128000
+#define MIC_PCM_SAMPLE_RATE_HZ  16000
+#define MIC_DECIMATION         (MIC_CONT_SAMPLE_RATE_HZ / MIC_PCM_SAMPLE_RATE_HZ)
+#define MIC_CONT_FRAME_SIZE     1024    // 512 ADC samples = 4 ms; average 8 -> 64 PCM samples
+#define MIC_CONT_STORE_BUF_SIZE (MIC_CONT_FRAME_SIZE * 12)
 #define MIC_READ_TIMEOUT_MS     60
 
 #define MIC_GAIN_MULT           8
@@ -24,17 +28,21 @@ static const char *TAG = "mic_sensor";
 
 static mic_config_t s_cfg;
 static adc_continuous_handle_t s_cont_handle = NULL;
+static bool s_adc_running = false;
 static adc_unit_t s_unit = ADC_UNIT_1;
 static adc_channel_t s_channel = ADC_CHANNEL_6;
 static SemaphoreHandle_t s_mutex = NULL;
 
-static volatile bool s_initialized = false;
-static volatile bool s_enabled = false;
+static atomic_bool s_initialized = false;
+static atomic_bool s_enabled = false;
 
 static float s_dc_offset = 2048.0f;
 static bool s_dc_initialized = false;
-static int s_leftover_raw = 0;
-static bool s_has_leftover = false;
+static uint32_t s_raw_sum = 0;
+static unsigned s_decimation_count = 0;
+static atomic_bool s_low_frequency_filter = false;
+static float s_filter_x1, s_filter_x2, s_filter_y1, s_filter_y2;
+static float s_filter_mix = 0.0f;
 
 static int64_t s_last_raw_log_us = 0;
 static int s_log_min = 4095;
@@ -63,8 +71,10 @@ static void reset_stats_and_dc(void)
 {
     s_dc_offset = 2048.0f;
     s_dc_initialized = false;
-    s_leftover_raw = 0;
-    s_has_leftover = false;
+    s_raw_sum = 0;
+    s_decimation_count = 0;
+    s_filter_x1 = s_filter_x2 = s_filter_y1 = s_filter_y2 = 0.0f;
+    s_filter_mix = s_low_frequency_filter ? 1.0f : 0.0f;
     s_last_raw_log_us = esp_timer_get_time();
     s_log_min = 4095;
     s_log_max = 0;
@@ -104,7 +114,7 @@ static esp_err_t apply_power_state(bool enable)
     return ESP_OK;
 }
 
-static esp_err_t start_continuous_adc(void)
+static esp_err_t prepare_continuous_adc(void)
 {
     if (s_cont_handle != NULL) {
         return ESP_OK;
@@ -113,6 +123,7 @@ static esp_err_t start_continuous_adc(void)
     adc_continuous_handle_cfg_t handle_cfg = {
         .max_store_buf_size = MIC_CONT_STORE_BUF_SIZE,
         .conv_frame_size = MIC_CONT_FRAME_SIZE,
+        .flags.flush_pool = true, // Keep recent audio while awaiting the start feedback/connection.
     };
     esp_err_t err = adc_continuous_new_handle(&handle_cfg, &s_cont_handle);
     if (err != ESP_OK) {
@@ -144,21 +155,40 @@ static esp_err_t start_continuous_adc(void)
         return err;
     }
 
+    ESP_LOGI(TAG, "ADC DMA reserved: internal_free=%u largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return ESP_OK;
+}
+
+static esp_err_t start_continuous_adc(void)
+{
+    if (s_adc_running) return ESP_OK;
+    esp_err_t err = prepare_continuous_adc();
+    if (err != ESP_OK) return err;
+    err = adc_continuous_flush_pool(s_cont_handle);
+    if (err != ESP_OK) return err;
     err = adc_continuous_start(s_cont_handle);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "adc_continuous_start failed: %s", esp_err_to_name(err));
-        adc_continuous_deinit(s_cont_handle);
-        s_cont_handle = NULL;
         return err;
     }
-
+    s_adc_running = true;
     return ESP_OK;
 }
 
 static void stop_continuous_adc(void)
 {
-    if (s_cont_handle != NULL) {
+    if (s_cont_handle != NULL && s_adc_running) {
         adc_continuous_stop(s_cont_handle);
+        s_adc_running = false;
+    }
+}
+
+static void release_continuous_adc(void)
+{
+    stop_continuous_adc();
+    if (s_cont_handle != NULL) {
         adc_continuous_deinit(s_cont_handle);
         s_cont_handle = NULL;
     }
@@ -211,6 +241,10 @@ esp_err_t mic_init(const mic_config_t *cfg)
         gpio_set_level(cfg->pwr_io_num, 0);
     }
 
+    // Reserve ADC/DMA before Wi-Fi, display framebuffer and voice tasks fragment
+    // internal RAM. Keep this handle while disabled; only start/stop conversions.
+    err = prepare_continuous_adc();
+    if (err != ESP_OK) goto fail;
     s_initialized = true;
     s_enabled = false;
     reset_stats_and_dc();
@@ -231,7 +265,7 @@ esp_err_t mic_init(const mic_config_t *cfg)
 fail:
     s_initialized = false;
     s_enabled = false;
-    stop_continuous_adc();
+    release_continuous_adc();
 
     if (s_mutex != NULL) {
         vSemaphoreDelete(s_mutex);
@@ -247,7 +281,7 @@ void mic_deinit(void)
     lock_mic();
 
     if (s_initialized) {
-        stop_continuous_adc();
+        release_continuous_adc();
         if (s_cfg.pwr_io_num != GPIO_NUM_NC) {
             gpio_set_level(s_cfg.pwr_io_num, 0);
         }
@@ -307,6 +341,11 @@ bool mic_is_enabled(void)
     return s_initialized && s_enabled;
 }
 
+void mic_set_low_frequency_filter(bool enabled)
+{
+    s_low_frequency_filter = enabled;
+}
+
 esp_err_t mic_read_level(mic_reading_t *out)
 {
     if (out == NULL) {
@@ -341,7 +380,7 @@ esp_err_t mic_capture_pcm16_16k(
         return ESP_ERR_INVALID_STATE;
     }
 
-    size_t max_bytes = max_out_samples * 2U * SOC_ADC_DIGI_RESULT_BYTES;
+    size_t max_bytes = max_out_samples * MIC_DECIMATION * SOC_ADC_DIGI_RESULT_BYTES;
     uint32_t read_len = sizeof(s_dma_buf);
     if (max_bytes < (size_t)read_len) {
         read_len = (uint32_t)max_bytes;
@@ -358,9 +397,8 @@ esp_err_t mic_capture_pcm16_16k(
     if (s_enabled && s_cont_handle != NULL) {
         err = adc_continuous_read(s_cont_handle, s_dma_buf, read_len, &ret_num, MIC_READ_TIMEOUT_MS);
     }
-    unlock_mic();
-
     if (err != ESP_OK) {
+        unlock_mic();
         return err;
     }
 
@@ -403,15 +441,13 @@ esp_err_t mic_capture_pcm16_16k(
         s_log_sum += raw;
         s_log_count++;
 
-        // Децимация 2:1 (32000 Гц -> ровно 16000 Гц) с усреднением пары отсчётов
-        if (!s_has_leftover) {
-            s_leftover_raw = raw;
-            s_has_leftover = true;
-            continue;
-        }
-
-        float avg_raw = 0.5f * (float)(s_leftover_raw + raw);
-        s_has_leftover = false;
+        // Oversample before converting to PCM: averaging independent ADC
+        // readings reduces input noise without amplifying it along with speech.
+        s_raw_sum += (uint32_t)raw;
+        if (++s_decimation_count < MIC_DECIMATION) continue;
+        float avg_raw = (float)s_raw_sum / MIC_DECIMATION;
+        s_raw_sum = 0;
+        s_decimation_count = 0;
 
         if (!s_dc_initialized) {
             s_dc_offset = avg_raw;
@@ -419,7 +455,22 @@ esp_err_t mic_capture_pcm16_16k(
         }
         s_dc_offset = s_dc_offset * 0.995f + avg_raw * 0.005f;
 
-        int32_t centered = (int32_t)lroundf(avg_raw - s_dc_offset);
+        float centered_raw = avg_raw - s_dc_offset;
+        // 150 Hz, second-order Butterworth high-pass at 16 kHz. Bench
+        // measurements found a strong ~65 Hz disturbance during panel refresh.
+        // Maintain history continuously, and crossfade over 50 ms when toggled.
+        float filtered = 0.95920315f * centered_raw - 1.91840630f * s_filter_x1 +
+                         0.95920315f * s_filter_x2 + 1.91674122f * s_filter_y1 -
+                         0.92007138f * s_filter_y2;
+        s_filter_x2 = s_filter_x1; s_filter_x1 = centered_raw;
+        s_filter_y2 = s_filter_y1; s_filter_y1 = filtered;
+        if (s_low_frequency_filter) {
+            s_filter_mix = fminf(1.0f, s_filter_mix + 0.00125f);
+        } else {
+            s_filter_mix = fmaxf(0.0f, s_filter_mix - 0.00125f);
+        }
+        int32_t centered = (int32_t)lroundf(centered_raw +
+                                          s_filter_mix * (filtered - centered_raw));
         out_samples[out_idx++] = clamp_int16(centered * MIC_GAIN_MULT);
 
         if (out_idx >= max_out_samples) {
@@ -431,7 +482,7 @@ esp_err_t mic_capture_pcm16_16k(
     if (s_log_count > 0 && (now_us - s_last_raw_log_us) >= MIC_RAW_LOG_INTERVAL_US) {
         int raw_avg = (int)(s_log_sum / (int64_t)s_log_count);
         ESP_LOGI(TAG,
-                 "DMA RAW (32k->16k): min=%d max=%d avg=%d p2p=%d zeros=%u (max_run=%u) rails=%u n=%u",
+                 "DMA RAW (128k->16k): min=%d max=%d avg=%d p2p=%d zeros=%u (max_run=%u) rails=%u n=%u",
                  s_log_min, s_log_max, raw_avg, s_log_max - s_log_min,
                  (unsigned)s_log_zeros, (unsigned)s_log_max_zero_run,
                  (unsigned)s_log_rails, (unsigned)s_log_count);
@@ -447,5 +498,8 @@ esp_err_t mic_capture_pcm16_16k(
     }
 
     *out_count = out_idx;
+    // Stop/restart also resets the decimator and DC filter. Keep that state
+    // protected until this entire frame has been converted.
+    unlock_mic();
     return ESP_OK;
 }

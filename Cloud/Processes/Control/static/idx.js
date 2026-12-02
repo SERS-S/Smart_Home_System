@@ -34,11 +34,12 @@ export function chartGeometry(points, width = 360, height = 72) {
   return { line, fill, last, count: values.length };
 }
 
+export function deviceConnected(device, brokerConnected, streamLive) {
+  return Boolean(streamLive && brokerConnected && device?.connection_known && device.connected);
+}
+
 export function deviceStatus(device, brokerConnected, streamLive) {
-  if (!streamLive) return 'Нет связи с панелью';
-  if (!brokerConnected) return 'Нет связи с брокером';
-  if (!device?.connection_known) return 'Ожидание сигнала';
-  return device.connected ? 'На связи' : 'Не в сети';
+  return deviceConnected(device, brokerConnected, streamLive) ? 'Подключено' : 'Отключено';
 }
 
 export function operationStatus(operation) {
@@ -49,7 +50,7 @@ export function operationStatus(operation) {
     case 'cancelled': return 'Команда отменена';
     case 'timed_out': return 'Подтверждение не получено';
     case 'sent': return 'Запрос передан брокеру';
-    case 'failed': return 'Не удалось отправить команду';
+    case 'failed': return 'Команда не выполнена';
     default: return 'Состояние команды неизвестно';
   }
 }
@@ -102,12 +103,19 @@ function bootstrap() {
   }
 
   function isOnline(device) {
-    return live && state?.mqtt_connected && device?.connection_known && device.connected;
+    return deviceConnected(device, state?.mqtt_connected, live);
+  }
+
+  function renderDeviceStatus(key, device) {
+    const online = isOnline(device);
+    $(key + '-status').textContent = deviceStatus(device, state?.mqtt_connected, live);
+    $(key + '-connection').classList.toggle('is-connected', online);
+    $(key + '-connection').classList.toggle('is-disconnected', !online);
   }
 
   function renderSensor(key, sensor, value, points) {
     number(key + '-value', value, key === 'temp' ? 1 : 0);
-    $(key + '-status').textContent = deviceStatus(sensor, state?.mqtt_connected, live);
+    renderDeviceStatus(key, sensor);
     $(key + '-battery').textContent = 'Заряд: ' + formatValue(sensor?.battery) + (sensor?.battery == null ? '' : '%');
     $(key + '-voltage').textContent = 'Напряжение: ' + formatValue(sensor?.battery_mv, 1) + (sensor?.battery_mv == null ? '' : ' мВ');
     $(key + '-chart').closest('.reading-card').classList.toggle('stale', !isOnline(sensor));
@@ -124,8 +132,7 @@ function bootstrap() {
         : level === 100 ? 'Штора полностью открыта' : `Штора открыта на ${level}%`;
     $('curtain-window').classList.toggle('unknown', level == null);
     if (level != null) $('shade').style.height = (100 - level) + '%';
-    $('motor-status').textContent = deviceStatus(motor, state?.mqtt_connected, live);
-    $('motor-dot').classList.toggle('offline', !isOnline(motor));
+    renderDeviceStatus('motor', motor);
     $('motor-id').textContent = motor?.device_id ?? '—';
     const selection = draftLevel ?? motor?.target_level ?? level ?? 50;
     $('curtain-range').value = String(selection);
@@ -143,8 +150,7 @@ function bootstrap() {
 
   function renderHub() {
     const hub = state?.hab;
-    $('hab-status').textContent = deviceStatus(hub, state?.mqtt_connected, live);
-    $('hab-dot').classList.toggle('offline', !isOnline(hub));
+    renderDeviceStatus('hab', hub);
     $('hab-version').textContent = hub?.firmware_version ?? '—';
     $('hab-battery').textContent = formatValue(hub?.battery) + (hub?.battery == null ? '' : '%');
     $('hab-voltage').textContent = formatValue(hub?.battery_mv, 1) + (hub?.battery_mv == null ? '' : ' мВ');
@@ -161,6 +167,7 @@ function bootstrap() {
     if (!isOnline(hub)) status = 'Микрофон не подключён';
     else if (startPending) status = 'Включение — ожидаем подтверждение';
     else if (confirmed === true) status = 'Включён';
+    else if (confirmed === false && !pending) status = 'Выключен';
     else if (requested === false && ['pending', 'sent'].includes(hub?.operation?.status)) status = 'Выключение запрошено';
     else if (hub?.operation && ['timed_out', 'failed'].includes(hub.operation.status)) status = 'Нет подтверждения';
     $('mic-state').textContent = status;

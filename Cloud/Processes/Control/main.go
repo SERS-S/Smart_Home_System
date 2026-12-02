@@ -63,7 +63,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	for _, suffix := range []string{"/info", "/signal", "/command/feedback", "/command/up", "/command/down"} {
 		transport.Route(c.Topics.Motor+suffix, motorDevice)
 	}
-	for _, suffix := range []string{"/info", "/signal", "/voice/command/feedback"} {
+	for _, suffix := range []string{"/info", "/signal", "/voice/command/feedback", "/voice/state"} {
 		transport.Route(c.Topics.Hab+suffix, habDevice)
 	}
 	transport.Route(c.Topics.Voice, voiceWorker)
@@ -130,7 +130,9 @@ func recordHabEvent(ctx context.Context, worker *journal.Worker, state hab.State
 	}
 	if state.Operation.Action == "start" && state.Operation.Status == "confirmed" {
 		worker.Emit(ctx, journal.Event{OperationID: state.Operation.ID, Text: "Микрофон на хабе включён"})
-	} else if state.Operation.Action == "stop" {
+	} else if state.Operation.Action == "stop" && state.Operation.Status == "confirmed" {
+		worker.Emit(ctx, journal.Event{OperationID: state.Operation.ID, Text: "Запись на хабе остановлена"})
+	} else if state.Operation.Action == "stop" && state.Operation.Status == "pending" {
 		worker.Emit(ctx, journal.Event{OperationID: state.Operation.ID, Text: "Запрошено выключение микрофона на хабе"})
 	}
 }

@@ -204,6 +204,15 @@ func (t *Tracker) Confirm(id uint64) bool {
 	return true
 }
 
+func (t *Tracker) Reject(id uint64, reason string) bool {
+	if !t.Matches(id) {
+		return false
+	}
+	t.public.LastError = reason
+	t.finish("failed")
+	return true
+}
+
 func DecodeFeedback(payload []byte, target any) error {
 	if err := json.Unmarshal(payload, target); err != nil {
 		return fmt.Errorf("invalid feedback: %w", err)

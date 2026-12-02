@@ -12,6 +12,11 @@
 #include "wifi_manager.h"
 #include "secrets.h"
 
+// Existing configurations with a username used WPA2-Enterprise.
+#ifndef WIFI_USE_ENTERPRISE
+#define WIFI_USE_ENTERPRISE 1
+#endif
+
 
 static const char *TAG = "wifi_manager";
 
@@ -127,6 +132,14 @@ esp_err_t wifi_manager_init(void)
         sizeof(wifi_config.sta.ssid)
     );
 
+#if !WIFI_USE_ENTERPRISE
+    strlcpy(
+        (char *)wifi_config.sta.password,
+        WIFI_PASSWORD,
+        sizeof(wifi_config.sta.password)
+    );
+#endif
+
     ESP_ERROR_CHECK(
         esp_wifi_set_mode(WIFI_MODE_STA)
     );
@@ -138,6 +151,7 @@ esp_err_t wifi_manager_init(void)
         )
     );
 
+#if WIFI_USE_ENTERPRISE
     // WPA2-Enterprise configuration.
 
     ESP_ERROR_CHECK(
@@ -164,6 +178,7 @@ esp_err_t wifi_manager_init(void)
     ESP_ERROR_CHECK(
         esp_wifi_sta_enterprise_enable()
     );
+#endif
 
     ESP_ERROR_CHECK(
         esp_wifi_start()

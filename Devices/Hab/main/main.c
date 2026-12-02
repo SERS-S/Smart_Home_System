@@ -1,5 +1,7 @@
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <math.h>
 #include <string.h>
@@ -12,6 +14,8 @@
 
 #include "esp_adc/adc_oneshot.h"
 #include "esp_websocket_client.h"
+#include "esp_wifi.h"
+#include "esp_heap_caps.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -33,10 +37,14 @@
 #include "epaper_display.h"
 #include "epaper_ui.h"
 #include "mic_sensor.h"
+#include "voice_protocol.h"
 
 // ---------- Configuration ----------
 
-#define MQTT_TOPIC_FEEDBACK      "hab/home/feedback"
+#define MQTT_TOPIC_VOICE_START   "hab/home/voice/command/start"
+#define MQTT_TOPIC_VOICE_STOP    "hab/home/voice/command/stop"
+#define MQTT_TOPIC_FEEDBACK      "hab/home/voice/command/feedback"
+#define MQTT_TOPIC_VOICE_STATE   "hab/home/voice/state"
 #define MQTT_TOPIC_INFO          "hab/home/info"
 #define MQTT_TOPIC_SIGNAL        "hab/home/signal"
 
@@ -46,12 +54,18 @@
 
 #define MIC_WS_URI               "ws://188.225.75.15:9001"
 #define MIC_PCM_SAMPLE_RATE_HZ   16000
-#define MIC_PCM_CHUNK_SAMPLES    800   // 50 мс = 1600 байт (лимит сервера <= 3200 байт)
 #define MIC_TASK_STACK_SIZE      4096
 #define MIC_TASK_PRIORITY        5
 
-#define MIC_RAW_CAPTURE_SAMPLES  720   // ~49 мс при ~14.7 кГц
-#define MIC_PCM_MAX_SAMPLES      1600  // до 3200 байт (лимит сервера)
+#define MIC_RAW_CAPTURE_SAMPLES  1024  // 8 ms at 128 kHz -> 128 PCM16 samples at 16 kHz
+#define MIC_PCM_MAX_SAMPLES      1600 // 100 ms of mono PCM16, as advertised in MQTT
+#define MIC_PCM_QUEUE_LENGTH     4
+#define MIC_WS_SEND_TIMEOUT_MS   1500
+// MAX4466 on the breadboard picks up strong RF bursts at the default TX power.
+// Espressif expresses the power limit in quarter-dBm: 44 = 11 dBm.
+#define MIC_WIFI_MAX_TX_POWER    44
+#define MIC_WIFI_QUIET_TX_POWER  8  // 2 dBm when the access point is nearby
+#define MIC_WIFI_QUIET_MIN_RSSI  (-55)
 
 #define DEVICE_ID                "hab_01"
 #define VERSION                  "0.1"
@@ -92,10 +106,14 @@ typedef struct {
     int16_t samples[MIC_PCM_MAX_SAMPLES];
 } mic_pcm_chunk_t;
 
-static mic_pcm_chunk_t s_mic_pool[2];
+// The queue owns copies of PCM, so capture cannot overwrite an in-flight send.
 static QueueHandle_t s_mic_queue = NULL;
 static TaskHandle_t s_mic_capture_task_handle = NULL;
-static volatile bool s_ws_connected = false;
+static atomic_bool s_ws_connected = false;
+static wifi_ps_type_t s_idle_wifi_ps;
+static bool s_restore_wifi_ps = false;
+static int8_t s_idle_wifi_tx_power;
+static bool s_restore_wifi_tx_power = false;
 
 typedef enum {
     SCREEN_DASHBOARD = 0,
@@ -107,7 +125,6 @@ static const char *TAG = "hab";
 extern adc_oneshot_unit_handle_t adc_handle;
 
 static SemaphoreHandle_t epaper_mutex = NULL;
-static SemaphoreHandle_t mic_mutex = NULL;
 static SemaphoreHandle_t adc_mutex = NULL;
 
 static TaskHandle_t s_epaper_task_handle = NULL;
@@ -121,12 +138,39 @@ static weather_full_state_t s_weather_full = {
     .valid = false,
 };
 
-static volatile bool s_hub_online = true;
+static atomic_bool s_hub_online = true;
 static epaper_screen_t s_current_screen = SCREEN_DASHBOARD;
 static bool s_weather_full_dirty = false;
 static bool s_force_redraw = false;
 
-static volatile bool s_mic_enabled = false;
+static atomic_bool s_mic_enabled = false;
+static atomic_bool s_stream_allowed = false;
+#define WS_STOPPED_BIT BIT0
+static EventGroupHandle_t s_voice_events;
+
+typedef enum {
+    HUB_START, HUB_STOP, HUB_BUTTON_TOGGLE, HUB_POWER_TOGGLE,
+    HUB_SCREEN_NEXT, HUB_BROKER_CHANGED, HUB_WS_CHANGED,
+} hub_event_type_t;
+typedef struct {
+    hub_event_type_t type;
+    uint64_t operation_id;
+    bool supported;
+    bool connected;
+} hub_event_t;
+static QueueHandle_t s_hub_events;
+
+static void hub_post_event(hub_event_t event)
+{
+    if (s_hub_events == NULL || xQueueSend(s_hub_events, &event, 0) != pdTRUE) {
+        ESP_LOGE(TAG, "Hub event queue full; event=%d", event.type);
+    }
+}
+
+static void on_mqtt_connection(bool connected)
+{
+    hub_post_event((hub_event_t){.type = HUB_BROKER_CHANGED, .connected = connected});
+}
 
 
 // ---------- Helpers ----------
@@ -321,9 +365,17 @@ static void dashboard_update_weather_json(const char *payload, size_t len)
     cJSON_Delete(root);
 }
 
-static void on_mqtt_message(const char *topic, const char *data, size_t len)
+static void on_mqtt_message(const char *topic, const char *data, size_t len, bool retained)
 {
-    if (strcmp(topic, MQTT_TOPIC_DATA_LIGHT) == 0) {
+    if (strcmp(topic, MQTT_TOPIC_VOICE_START) == 0) {
+        if (retained) { ESP_LOGW(TAG, "Ignoring retained voice start"); return; }
+        hab_voice_start_t request = hab_voice_parse_start(data, len);
+        if (request.operation_id == 0) { ESP_LOGW(TAG, "Voice start has no valid operation_id"); return; }
+        hub_post_event((hub_event_t){.type = HUB_START, .operation_id = request.operation_id,
+                                     .supported = request.supported});
+    } else if (strcmp(topic, MQTT_TOPIC_VOICE_STOP) == 0) {
+        if (!retained) hub_post_event((hub_event_t){.type = HUB_STOP});
+    } else if (strcmp(topic, MQTT_TOPIC_DATA_LIGHT) == 0) {
         dashboard_update_light_json(data, len);
     } else if (strcmp(topic, MQTT_TOPIC_DATA_TEMP) == 0) {
         dashboard_update_temperature_json(data, len);
@@ -343,7 +395,7 @@ static void info_task(void *args)
         wait_bits();
 
         if (adc_mutex != NULL && xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
-            if (!s_mic_enabled && adc_handle != NULL) {
+            if (s_hub_online && !s_mic_enabled && adc_handle != NULL) {
                 publish_info(
                     DEVICE_ID,
                     VERSION,
@@ -359,156 +411,228 @@ static void info_task(void *args)
 
 static void publish_connect(void)
 {
-    publish_connection(
-        1,
-        DEVICE_ID,
-        MQTT_TOPIC_SIGNAL
-    );
+    mqtt_manager_publish(MQTT_TOPIC_SIGNAL,
+        "{\"device_id\":\"hab_01\",\"signal\":\"connect\"}", 1, 1);
     gpio_set_level(LED_BUILTIN, 1);
+    ESP_LOGI(TAG, "Hub connected (software power on)");
 }
 
 static void publish_disconnect(void)
 {
-    publish_connection(
-        0,
-        DEVICE_ID,
-        MQTT_TOPIC_SIGNAL
-    );
+    mqtt_manager_publish(MQTT_TOPIC_SIGNAL,
+        "{\"device_id\":\"hab_01\",\"signal\":\"disconnect\"}", 1, 1);
     gpio_set_level(LED_BUILTIN, 0);
+    ESP_LOGI(TAG, "Hub disconnected (software power off)");
 }
 
-
-// ---------- Button Callbacks & Task ----------
-
-static void hub_set_mic_enabled(bool enable)
+static void hub_wake_voice_tasks(void)
 {
-    bool current = false;
-    if (mic_mutex != NULL && xSemaphoreTake(mic_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-        current = s_mic_enabled;
-        xSemaphoreGive(mic_mutex);
-    }
-
-    if (current == enable) {
-        return;
-    }
-
-    if (enable) {
-        bool ok = false;
-        if (adc_mutex != NULL && xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
-            if (adc_handle != NULL) {
-                adc_oneshot_del_unit(adc_handle);
-                adc_handle = NULL;
-            }
-            esp_err_t err = mic_set_enabled(true);
-            if (err == ESP_OK) {
-                ok = true;
-            } else {
-                ESP_LOGE(TAG, "mic_set_enabled(true) failed: %s", esp_err_to_name(err));
-                if (adc_handle == NULL) {
-                    voltage_init();
-                }
-            }
-            xSemaphoreGive(adc_mutex);
-        }
-
-        if (mic_mutex != NULL && xSemaphoreTake(mic_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-            s_mic_enabled = ok;
-            xSemaphoreGive(mic_mutex);
-        }
-
-        if (s_mic_task_handle != NULL) {
-            xTaskNotifyGive(s_mic_task_handle);
-        }
-        if (s_mic_capture_task_handle != NULL) {
-            xTaskNotifyGive(s_mic_capture_task_handle);
-        }
-    } else {
-        if (mic_mutex != NULL && xSemaphoreTake(mic_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-            s_mic_enabled = false;
-            xSemaphoreGive(mic_mutex);
-        }
-
-        if (s_mic_task_handle != NULL) {
-            xTaskNotifyGive(s_mic_task_handle);
-        }
-        if (s_mic_capture_task_handle != NULL) {
-            xTaskNotifyGive(s_mic_capture_task_handle);
-        }
-
-        if (adc_mutex != NULL && xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
-            mic_set_enabled(false);
-            if (adc_handle == NULL) {
-                voltage_init();
-            }
-            xSemaphoreGive(adc_mutex);
-        }
-    }
+    if (s_mic_task_handle != NULL) xTaskNotifyGive(s_mic_task_handle);
+    if (s_mic_capture_task_handle != NULL) xTaskNotifyGive(s_mic_capture_task_handle);
 }
 
-static void on_button_single_click(void)
+// Only hub_control_task changes microphone/power state. Preparation never starts
+// a WebSocket: s_stream_allowed is set only after feedback is acknowledged.
+static esp_err_t hub_set_mic_enabled(bool enable)
 {
-    if (!s_hub_online) {
-        return;
+    if (!enable) {
+        s_stream_allowed = false;
+        s_mic_enabled = false;
+        hub_wake_voice_tasks();
+    } else if (s_mic_enabled) {
+        return ESP_OK;
     }
-
-    bool next_state = false;
-    if (mic_mutex != NULL && xSemaphoreTake(mic_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-        next_state = !s_mic_enabled;
-        xSemaphoreGive(mic_mutex);
+    if (xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(2000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (enable && adc_handle != NULL) {
+        adc_oneshot_del_unit(adc_handle);
+        adc_handle = NULL;
     }
-
-    hub_set_mic_enabled(next_state);
-    ESP_LOGI(TAG, "Single click -> Microphone %s", s_mic_enabled ? "ON" : "OFF");
+    if (enable && !s_restore_wifi_ps) {
+        // Modem sleep adds latency/bursts to a continuous audio stream.
+        if (esp_wifi_get_ps(&s_idle_wifi_ps) == ESP_OK &&
+            esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK) {
+            s_restore_wifi_ps = true;
+        }
+    }
+    wifi_ap_record_t audio_ap = {0};
+    int8_t audio_tx_limit = MIC_WIFI_MAX_TX_POWER;
+    if (enable && esp_wifi_sta_get_ap_info(&audio_ap) == ESP_OK &&
+        audio_ap.rssi >= MIC_WIFI_QUIET_MIN_RSSI) {
+        audio_tx_limit = MIC_WIFI_QUIET_TX_POWER;
+    }
+    if (enable && !s_restore_wifi_tx_power &&
+        esp_wifi_get_max_tx_power(&s_idle_wifi_tx_power) == ESP_OK &&
+        s_idle_wifi_tx_power > audio_tx_limit) {
+        if (esp_wifi_set_max_tx_power(audio_tx_limit) == ESP_OK) {
+            s_restore_wifi_tx_power = true;
+            ESP_LOGI(TAG, "Microphone Wi-Fi TX limited to %d dBm to reduce RF noise (AP RSSI %d dBm)",
+                     audio_tx_limit / 4, audio_ap.rssi);
+        } else {
+            ESP_LOGW(TAG, "Could not reduce Wi-Fi TX power for microphone");
+        }
+    }
+    esp_err_t err = mic_set_enabled(enable);
+    if (enable && err == ESP_OK) s_mic_enabled = true;
+    if ((!enable || err != ESP_OK) && adc_handle == NULL) voltage_init();
+    if ((!enable || err != ESP_OK) && s_restore_wifi_ps) {
+        esp_wifi_set_ps(s_idle_wifi_ps);
+        s_restore_wifi_ps = false;
+    }
+    if ((!enable || err != ESP_OK) && s_restore_wifi_tx_power) {
+        if (esp_wifi_set_max_tx_power(s_idle_wifi_tx_power) == ESP_OK) {
+            s_restore_wifi_tx_power = false;
+            ESP_LOGI(TAG, "Idle Wi-Fi TX power restored");
+        } else {
+            ESP_LOGW(TAG, "Could not restore idle Wi-Fi TX power");
+        }
+    }
+    xSemaphoreGive(adc_mutex);
+    if (err != ESP_OK) ESP_LOGE(TAG, "Microphone preparation failed: %s", esp_err_to_name(err));
+    return err;
 }
 
-static void on_button_double_click(void)
+static void hub_publish_voice_state(void)
 {
-    if (!s_hub_online) {
-        return;
-    }
-
-    epaper_screen_t next_screen = SCREEN_DASHBOARD;
-
-    if (epaper_mutex != NULL && xSemaphoreTake(epaper_mutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
-        s_current_screen = (s_current_screen == SCREEN_DASHBOARD)
-                           ? SCREEN_WEATHER_FULL
-                           : SCREEN_DASHBOARD;
-        s_force_redraw = true;
-        next_screen = s_current_screen;
-        xSemaphoreGive(epaper_mutex);
-    }
-
-    ESP_LOGI(TAG, "Double click -> Screen switched to %s",
-             (next_screen == SCREEN_DASHBOARD) ? "DASHBOARD" : "WEATHER_FULL");
-
-    if (s_epaper_task_handle != NULL) {
-        xTaskNotifyGive(s_epaper_task_handle);
-    }
+    char payload[96];
+    bool recording = s_hub_online && s_mic_enabled && s_stream_allowed && s_ws_connected;
+    snprintf(payload, sizeof(payload), "{\"device_id\":\"%s\",\"recording\":%s}",
+             DEVICE_ID, recording ? "true" : "false");
+    mqtt_manager_publish(MQTT_TOPIC_VOICE_STATE, payload, 1, 0);
+    ESP_LOGI(TAG, "Recording state: %s", recording ? "on" : "off");
 }
 
-static void on_button_hold_3s(void)
+static void hub_stop_recording(void)
 {
     hub_set_mic_enabled(false);
+    if (!(xEventGroupWaitBits(s_voice_events, WS_STOPPED_BIT, pdFALSE, pdTRUE,
+                             pdMS_TO_TICKS(3500)) & WS_STOPPED_BIT)) {
+        ESP_LOGW(TAG, "Voice socket is still closing");
+    }
+    hub_publish_voice_state();
+}
 
-    if (s_epaper_task_handle != NULL) {
-        xTaskNotifyGive(s_epaper_task_handle);
+static void hub_switch_screen(void)
+{
+    if (!s_hub_online) return;
+    xSemaphoreTake(epaper_mutex, portMAX_DELAY);
+    s_current_screen = s_current_screen == SCREEN_DASHBOARD ? SCREEN_WEATHER_FULL : SCREEN_DASHBOARD;
+    s_force_redraw = true;
+    ESP_LOGI(TAG, "Triple click -> %s", s_current_screen == SCREEN_DASHBOARD ? "HOME HUB" : "API WEATHER");
+    xSemaphoreGive(epaper_mutex);
+    if (s_epaper_task_handle != NULL) xTaskNotifyGive(s_epaper_task_handle);
+}
+
+static void hub_toggle_power(void)
+{
+    s_hub_online = !s_hub_online;
+    control_set_online(s_hub_online);
+    xSemaphoreTake(epaper_mutex, portMAX_DELAY);
+    s_force_redraw = true;
+    xSemaphoreGive(epaper_mutex);
+    if (s_epaper_task_handle != NULL) xTaskNotifyGive(s_epaper_task_handle);
+    if (s_hub_online) {
+        hub_publish_voice_state();
+        publish_connect();
+    } else {
+        hub_stop_recording();
+        publish_disconnect();
     }
 }
+
+static void hub_control_task(void *arg)
+{
+    (void)arg;
+    // Remember recent operation IDs so QoS1/retry duplicates cannot restart a
+    // recording that the user has stopped locally in the meantime.
+    struct { uint64_t id; bool completed; bool pending; } recent[8] = {0};
+    unsigned next = 0;
+    hub_event_t event;
+    while (xQueueReceive(s_hub_events, &event, portMAX_DELAY) == pdTRUE) {
+        if (event.type == HUB_STOP || event.type == HUB_BUTTON_TOGGLE || event.type == HUB_POWER_TOGGLE ||
+            (event.type == HUB_BROKER_CHANGED && !event.connected)) {
+            for (unsigned i = 0; i < 8; ++i) recent[i].pending = false;
+        }
+        switch (event.type) {
+        case HUB_START: {
+            unsigned slot = next;
+            bool cached = false, completed = false;
+            for (unsigned i = 0; i < 8; ++i) {
+                if (recent[i].id == event.operation_id) {
+                    cached = true; slot = i; completed = recent[i].completed; break;
+                }
+            }
+            if (!cached) {
+                for (unsigned i = 0; i < 8; ++i) recent[i].pending = false;
+                completed = s_hub_online && event.supported && hub_set_mic_enabled(true) == ESP_OK;
+                recent[slot].id = event.operation_id;
+                recent[slot].completed = completed;
+                recent[slot].pending = completed;
+                next = (next + 1) % 8;
+            } else if (recent[slot].pending) {
+                completed = s_hub_online && hub_set_mic_enabled(true) == ESP_OK;
+                recent[slot].completed = completed;
+                recent[slot].pending = completed;
+            }
+            char feedback[112];
+            snprintf(feedback, sizeof(feedback), "{\"operation_id\":%" PRIu64 ",\"completed\":%s}",
+                     event.operation_id, completed ? "true" : "false");
+            esp_err_t err = mqtt_manager_publish_confirmed(MQTT_TOPIC_FEEDBACK, feedback, 3000);
+            ESP_LOGI(TAG, "Voice start operation=%" PRIu64 " completed=%s feedback=%s",
+                     event.operation_id, completed ? "true" : "false", esp_err_to_name(err));
+            if (completed && err == ESP_OK && recent[slot].pending && s_mic_enabled && s_hub_online) {
+                recent[slot].pending = false;
+                s_stream_allowed = true;
+                hub_wake_voice_tasks();
+            } else if (!s_stream_allowed && s_mic_enabled) {
+                // No stream may start if the broker did not acknowledge feedback.
+                hub_set_mic_enabled(false);
+            }
+            if ((cached && !s_mic_enabled && !recent[slot].pending) ||
+                (completed && err != ESP_OK && !s_stream_allowed)) hub_publish_voice_state();
+            break;
+        }
+        case HUB_STOP:
+            hub_stop_recording();
+            break;
+        case HUB_BUTTON_TOGGLE:
+            if (!s_hub_online) break;
+            if (s_mic_enabled) {
+                hub_stop_recording();
+            } else if (hub_set_mic_enabled(true) == ESP_OK) {
+                s_stream_allowed = true;
+                hub_wake_voice_tasks();
+            }
+            break;
+        case HUB_POWER_TOGGLE:
+            hub_toggle_power();
+            break;
+        case HUB_SCREEN_NEXT:
+            hub_switch_screen();
+            break;
+        case HUB_BROKER_CHANGED:
+            if (event.connected) {
+                hub_publish_voice_state();
+                if (s_hub_online) publish_connect(); else publish_disconnect();
+            } else {
+                hub_stop_recording();
+            }
+            break;
+        case HUB_WS_CHANGED:
+            hub_publish_voice_state();
+            break;
+        }
+    }
+}
+
+static void on_button_single_click(void) { hub_post_event((hub_event_t){.type = HUB_BUTTON_TOGGLE}); }
+static void on_button_triple_click(void) { hub_post_event((hub_event_t){.type = HUB_SCREEN_NEXT}); }
+static void on_button_hold_3s(void) { hub_post_event((hub_event_t){.type = HUB_POWER_TOGGLE}); }
 
 static void button_task(void *arg)
 {
     (void)arg;
-
     while (1) {
-        bool online = s_hub_online;
-
-        control_button_fsm(
-            button_is_pressed,
-            online ? on_button_single_click : NULL,
-            online ? on_button_double_click : NULL,
-            on_button_hold_3s
-        );
-
+        control_button_fsm(button_is_pressed, on_button_single_click, on_button_triple_click, on_button_hold_3s);
         vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_PERIOD_MS));
     }
 }
@@ -526,26 +650,39 @@ static void ws_event_handler(void *handler_args, esp_event_base_t base,
     switch (event_id) {
         case WEBSOCKET_EVENT_CONNECTED:
             s_ws_connected = true;
-            ESP_LOGI(TAG, "Mic WS connected");
+            ESP_LOGI(TAG, "Voice WebSocket CONNECTED: %s", MIC_WS_URI);
+            ESP_LOGI(TAG, "Mic heap: free=%u min=%u largest=%u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            hub_post_event((hub_event_t){.type = HUB_WS_CHANGED});
             if (s_mic_capture_task_handle != NULL) {
                 xTaskNotifyGive(s_mic_capture_task_handle);
             }
             break;
         case WEBSOCKET_EVENT_CLOSED:
             s_ws_connected = false;
-            ESP_LOGI(TAG, "Mic WS closed by peer");
+            ESP_LOGI(TAG, "Voice WebSocket DISCONNECTED (peer closed)");
+            hub_post_event((hub_event_t){.type = HUB_WS_CHANGED});
             break;
         case WEBSOCKET_EVENT_DISCONNECTED:
         case WEBSOCKET_EVENT_ERROR:
             s_ws_connected = false;
-            if (data != NULL) {
-                ESP_LOGE(TAG, "Mic WS error: type=%d, http_status=%d, esp_err=%s",
-                         data->error_handle.error_type,
+            if (data != NULL && data->error_handle.error_type == WEBSOCKET_ERROR_TYPE_TCP_TRANSPORT) {
+                ESP_LOGE(TAG, "Mic WS transport error: http_status=%d, esp_err=%s, socket_errno=%d",
                          data->error_handle.esp_ws_handshake_status_code,
-                         esp_err_to_name(data->error_handle.esp_tls_last_esp_err));
+                         esp_err_to_name(data->error_handle.esp_tls_last_esp_err),
+                         data->error_handle.esp_transport_sock_errno);
+            } else if (data != NULL && event_id == WEBSOCKET_EVENT_ERROR &&
+                       data->data_ptr != NULL && data->data_len > 0) {
+                // This component only initializes the transport error fields
+                // for TCP_TRANSPORT. Generic ERROR events carry a text instead.
+                ESP_LOGE(TAG, "Mic WS error: %.*s", data->data_len, data->data_ptr);
             } else {
                 ESP_LOGE(TAG, "Mic WS disconnected/error");
             }
+            ESP_LOGW(TAG, "Voice WebSocket DISCONNECTED: %s", MIC_WS_URI);
+            hub_post_event((hub_event_t){.type = HUB_WS_CHANGED});
             break;
         default:
             break;
@@ -555,28 +692,49 @@ static void ws_event_handler(void *handler_args, esp_event_base_t base,
 static void mic_capture_task(void *arg)
 {
     (void)arg;
-    uint8_t idx = 0;
+    static mic_pcm_chunk_t chunk;
+    size_t accumulated = 0;
+    uint32_t dropped = 0;
+    int64_t last_drop_log_us = 0;
 
     while (1) {
-        if (!s_mic_enabled || !s_hub_online) {
+        if (!s_mic_enabled || !s_hub_online || !s_stream_allowed) {
+            accumulated = 0;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
             continue;
         }
 
         size_t out_cnt = 0;
         esp_err_t err = mic_capture_pcm16_16k(
-            s_mic_pool[idx].samples,
-            MIC_PCM_MAX_SAMPLES,
+            chunk.samples + accumulated,
+            MIC_PCM_MAX_SAMPLES - accumulated,
             MIC_RAW_CAPTURE_SAMPLES,
             &out_cnt
         );
 
-        if (err == ESP_OK && out_cnt > 0 && s_ws_connected && s_mic_queue != NULL) {
-            s_mic_pool[idx].count = out_cnt;
-            if (xQueueSend(s_mic_queue, &idx, 0) == pdTRUE) {
-                idx ^= 1;
+        if (err != ESP_OK || !s_ws_connected) {
+            accumulated = 0;
+            continue;
+        }
+        accumulated += out_cnt;
+        if (accumulated < MIC_PCM_MAX_SAMPLES) continue;
+        if (s_ws_connected && s_stream_allowed &&
+            s_mic_enabled && s_hub_online && s_mic_queue != NULL) {
+            chunk.count = accumulated;
+            if (xQueueSend(s_mic_queue, &chunk, 0) != pdTRUE) {
+                // Keep draining ADC even if the network is stalled. Never
+                // accumulate an unbounded delay or overwrite the sender.
+                dropped++;
+            }
+            int64_t now_us = esp_timer_get_time();
+            if (dropped && now_us - last_drop_log_us >= 1000000) {
+                ESP_LOGW(TAG, "Mic network queue full: dropped %lu PCM frames",
+                         (unsigned long)dropped);
+                dropped = 0;
+                last_drop_log_us = now_us;
             }
         }
+        accumulated = 0;
     }
 }
 
@@ -585,14 +743,14 @@ static void mic_ws_task(void *arg)
     (void)arg;
 
     esp_websocket_client_handle_t ws_client = NULL;
+    static mic_pcm_chunk_t chunk;
     uint32_t dbg_cnt = 0;
 
     while (1) {
-        bool enabled = false;
-        if (mic_mutex != NULL && xSemaphoreTake(mic_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-            enabled = s_mic_enabled && s_hub_online;
-            xSemaphoreGive(mic_mutex);
-        }
+        // Clear before reading the enable flags. A concurrent stop must wait
+        // for this iteration's cleanup, even if a socket has not been created.
+        xEventGroupClearBits(s_voice_events, WS_STOPPED_BIT);
+        bool enabled = s_mic_enabled && s_hub_online && s_stream_allowed;
 
         if (!enabled) {
             s_ws_connected = false;
@@ -630,6 +788,7 @@ static void mic_ws_task(void *arg)
                 ESP_LOGI(TAG, "Mic WebSocket stopped");
             }
 
+            xEventGroupSetBits(s_voice_events, WS_STOPPED_BIT);
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             continue;
         }
@@ -637,8 +796,9 @@ static void mic_ws_task(void *arg)
         if (ws_client == NULL) {
             const esp_websocket_client_config_t ws_cfg = {
                 .uri = MIC_WS_URI,
-                .reconnect_timeout_ms = 5000,
+                .reconnect_timeout_ms = 10000,
                 .network_timeout_ms = 10000,
+                .buffer_size = MIC_PCM_MAX_SAMPLES * sizeof(int16_t),
             };
             ws_client = esp_websocket_client_init(&ws_cfg);
             if (ws_client != NULL) {
@@ -646,6 +806,7 @@ static void mic_ws_task(void *arg)
                 esp_err_t err = esp_websocket_client_start(ws_client);
                 if (err != ESP_OK) {
                     ESP_LOGE(TAG, "Mic WebSocket start failed: %s", esp_err_to_name(err));
+                    hub_post_event((hub_event_t){.type = HUB_WS_CHANGED});
                     esp_websocket_client_destroy(ws_client);
                     ws_client = NULL;
                     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -654,32 +815,49 @@ static void mic_ws_task(void *arg)
                 ESP_LOGI(TAG, "Mic WebSocket started: %s", MIC_WS_URI);
             } else {
                 ESP_LOGE(TAG, "Failed to init Mic WebSocket client");
+                hub_post_event((hub_event_t){.type = HUB_WS_CHANGED});
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 continue;
             }
         }
 
-        uint8_t idx = 0;
-        if (s_mic_queue != NULL && xQueueReceive(s_mic_queue, &idx, pdMS_TO_TICKS(200)) == pdTRUE) {
-            if (esp_websocket_client_is_connected(ws_client)) {
-                size_t cnt = s_mic_pool[idx].count;
+        if (s_mic_queue != NULL && xQueueReceive(s_mic_queue, &chunk, pdMS_TO_TICKS(200)) == pdTRUE) {
+            if (s_stream_allowed && s_mic_enabled && s_hub_online && esp_websocket_client_is_connected(ws_client)) {
+                size_t cnt = chunk.count;
 
                 if ((++dbg_cnt % 20) == 0) {
                     int16_t min_s = 32767, max_s = -32768;
                     for (size_t i = 0; i < cnt; ++i) {
-                        if (s_mic_pool[idx].samples[i] < min_s) min_s = s_mic_pool[idx].samples[i];
-                        if (s_mic_pool[idx].samples[i] > max_s) max_s = s_mic_pool[idx].samples[i];
+                        if (chunk.samples[i] < min_s) min_s = chunk.samples[i];
+                        if (chunk.samples[i] > max_s) max_s = chunk.samples[i];
                     }
                     ESP_LOGI(TAG, "MIC 16k: samples=%u, pcm_min=%d, pcm_max=%d",
                              (unsigned)cnt, (int)min_s, (int)max_s);
                 }
 
-                esp_websocket_client_send_bin(
+                int expected = (int)(cnt * sizeof(int16_t));
+                int sent = esp_websocket_client_send_bin(
                     ws_client,
-                    (const char *)s_mic_pool[idx].samples,
-                    (int)(cnt * sizeof(int16_t)),
-                    pdMS_TO_TICKS(500)
+                    (const char *)chunk.samples,
+                    expected,
+                    pdMS_TO_TICKS(MIC_WS_SEND_TIMEOUT_MS)
                 );
+                if (sent != expected) {
+                    ESP_LOGE(TAG, "Mic PCM send failed: sent=%d expected=%d; reconnecting",
+                             sent, expected);
+                    s_ws_connected = false;
+                    hub_post_event((hub_event_t){.type = HUB_WS_CHANGED});
+                    xQueueReset(s_mic_queue);
+                    // A transport failure already makes the client close its
+                    // socket and reconnect. Reuse that client and its buffers;
+                    // recreating it rapidly under an outage exhausts TCP/heap.
+                    if (esp_websocket_client_is_connected(ws_client)) {
+                        esp_websocket_client_stop(ws_client);
+                        esp_websocket_client_destroy(ws_client);
+                        ws_client = NULL;
+                        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10000));
+                    }
+                }
             }
         }
     }
@@ -702,7 +880,9 @@ static void epaper_task(void *arg)
         .pwr_io_num  = EPD_PIN_PWR,
     };
 
+    mic_set_low_frequency_filter(true);
     esp_err_t err = epaper_init(&cfg);
+    mic_set_low_frequency_filter(false);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "E-paper init failed: %s", esp_err_to_name(err));
         vTaskDelete(NULL);
@@ -768,7 +948,9 @@ static void epaper_task(void *arg)
             }
 
             if (draw_offline) {
-                epaper_ui_draw_offline(time_buf);
+                // E-paper keeps its last image without power. Flush white first,
+                // then the existing driver puts the controller into deep sleep.
+                epaper_clear(EPAPER_COLOR_WHITE);
             } else if (screen_to_draw == SCREEN_DASHBOARD) {
                 epaper_ui_draw_dashboard(&dash_snap, time_buf);
             } else {
@@ -776,16 +958,21 @@ static void epaper_task(void *arg)
                 epaper_ui_draw_weather_fullscreen(&weather_snap);
             }
 
+            mic_set_low_frequency_filter(true);
             err = epaper_flush_and_sleep();
+            mic_set_low_frequency_filter(false);
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "E-paper update failed: %s", esp_err_to_name(err));
+                xSemaphoreTake(epaper_mutex, portMAX_DELAY);
+                s_force_redraw = true;
+                xSemaphoreGive(epaper_mutex);
             } else if (!draw_offline && screen_to_draw == SCREEN_DASHBOARD) {
                 last_dash_refresh = xTaskGetTickCount();
                 has_drawn_dash_once = true;
             }
         }
 
-        // Сразу просыпаемся по двойному клику, зажатию 3 с или новому сообщению погоды
+        // Просыпаемся по тройному клику, удержанию 3 с или обновлению погоды
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     }
 }
@@ -825,14 +1012,17 @@ void app_main(void)
         ESP_LOGE(TAG, "Failed to create epaper mutex");
     }
 
-    mic_mutex = xSemaphoreCreateMutex();
-    if (mic_mutex == NULL) {
-        ESP_LOGE(TAG, "Failed to create mic mutex");
-    }
     adc_mutex = xSemaphoreCreateMutex();
     if (adc_mutex == NULL) {
         ESP_LOGE(TAG, "Failed to create adc mutex");
     }
+
+    s_hub_events = xQueueCreate(16, sizeof(hub_event_t));
+    s_voice_events = xEventGroupCreate();
+    if (s_hub_events == NULL || s_voice_events == NULL || adc_mutex == NULL || epaper_mutex == NULL) {
+        ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    }
+    xEventGroupSetBits(s_voice_events, WS_STOPPED_BIT);
 
     // Network initialization.
     ESP_ERROR_CHECK(wifi_manager_init());
@@ -840,6 +1030,11 @@ void app_main(void)
     wifi_manager_wait_connected();
 
     mqtt_manager_set_message_callback(on_mqtt_message);
+    mqtt_manager_set_connection_callback(on_mqtt_connection);
+    mqtt_manager_set_last_will(MQTT_TOPIC_SIGNAL,
+        "{\"device_id\":\"hab_01\",\"signal\":\"disconnect\"}");
+    mqtt_manager_subscribe(MQTT_TOPIC_VOICE_START, 1);
+    mqtt_manager_subscribe(MQTT_TOPIC_VOICE_STOP, 1);
     mqtt_manager_subscribe(MQTT_TOPIC_DATA_LIGHT, 0);
     mqtt_manager_subscribe(MQTT_TOPIC_DATA_TEMP, 0);
     mqtt_manager_subscribe(MQTT_TOPIC_DATA_WEATHER, 0);
@@ -850,7 +1045,7 @@ void app_main(void)
 
     time_sync();
 
-    init_event_group(publish_connect);
+    init_event_group(NULL);
 
     if (xTaskCreate(
             epaper_task,
@@ -863,10 +1058,17 @@ void app_main(void)
         ESP_LOGE(TAG, "Failed to create epaper task");
     }
 
-    s_mic_queue = xQueueCreate(2, sizeof(uint8_t));
+    s_mic_queue = xQueueCreate(MIC_PCM_QUEUE_LENGTH, sizeof(mic_pcm_chunk_t));
 
-    xTaskCreatePinnedToCore(mic_capture_task, "mic_cap", 4096, NULL, 5, &s_mic_capture_task_handle, 1);
-    xTaskCreatePinnedToCore(mic_ws_task,      "mic_ws",  MIC_TASK_STACK_SIZE, NULL, MIC_TASK_PRIORITY, &s_mic_task_handle, 0);
+    if (s_mic_queue == NULL ||
+        xTaskCreatePinnedToCore(mic_capture_task, "mic_cap", 4096, NULL, 5, &s_mic_capture_task_handle, 1) != pdPASS ||
+        xTaskCreatePinnedToCore(mic_ws_task, "mic_ws", MIC_TASK_STACK_SIZE, NULL, MIC_TASK_PRIORITY, &s_mic_task_handle, 0) != pdPASS) {
+        ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    }
+
+    if (xTaskCreate(hub_control_task, "hub_control", 6144, NULL, 5, NULL) != pdPASS) {
+        ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    }
 
     if (xTaskCreate(
             button_task,

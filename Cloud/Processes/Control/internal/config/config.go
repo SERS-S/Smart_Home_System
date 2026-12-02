@@ -37,7 +37,7 @@ func (t Topics) Subscriptions() []string {
 	}
 	return append(result, t.Motor+"/command/feedback", t.Motor+"/info", t.Motor+"/signal",
 		t.Motor+"/command/up", t.Motor+"/command/down",
-		t.Hab+"/voice/command/feedback", t.Hab+"/info", t.Hab+"/signal", t.Voice)
+		t.Hab+"/voice/command/feedback", t.Hab+"/voice/state", t.Hab+"/info", t.Hab+"/signal", t.Voice)
 }
 
 type Config struct {

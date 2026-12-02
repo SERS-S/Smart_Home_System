@@ -6,6 +6,7 @@
 
 #include <vosk_api.h>
 #include "mqtt_publisher.h"
+#include "tcp_options.h"
 
 #include <chrono>
 #include <cstddef>
@@ -141,6 +142,7 @@ public:
             std::chrono::steady_clock::duration idle_timeout = IDLE_TIMEOUT)
         : ws_(std::move(socket)), model_(model), publisher_(publisher)
     {
+        configure_tcp(ws_.next_layer());
         ws_.read_message_max(3200);
         // Beast enforces these deadlines only for asynchronous operations.
         // Incoming data/control frames count as activity. Do not send automatic
