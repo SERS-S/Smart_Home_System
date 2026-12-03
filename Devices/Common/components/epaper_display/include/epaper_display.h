@@ -28,6 +28,8 @@ typedef struct {
 
 esp_err_t epaper_init(const epaper_config_t *cfg);
 void epaper_deinit(void);
+esp_err_t epaper_begin_frame(void);
+void epaper_end_frame(void);
 
 void epaper_clear(epaper_color_t color);
 void epaper_set_pixel(int x, int y, epaper_color_t color);

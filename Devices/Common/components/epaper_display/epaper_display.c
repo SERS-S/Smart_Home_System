@@ -20,7 +20,9 @@ static const char *TAG = "epaper";
 
 static epaper_config_t s_cfg;
 static spi_device_handle_t s_spi = NULL;
-static uint8_t *s_fb = NULL;
+#define FB_CHUNK_SIZE 4000
+#define FB_CHUNKS ((EPAPER_BUF_BYTES + FB_CHUNK_SIZE - 1) / FB_CHUNK_SIZE)
+static uint8_t *s_fb[FB_CHUNKS];
 static SemaphoreHandle_t s_mutex = NULL;
 
 static bool s_initialized = false;
@@ -365,8 +367,9 @@ static inline void framebuffer_set_pixel(
     unsigned shift = 6U - ((unsigned)(x % 4) * 2U);
     uint8_t mask = (uint8_t)(0x03U << shift);
 
-    s_fb[index] &= (uint8_t)~mask;
-    s_fb[index] |= (uint8_t)(((uint8_t)color & 0x03U) << shift);
+    uint8_t *pixel = &s_fb[index / FB_CHUNK_SIZE][index % FB_CHUNK_SIZE];
+    *pixel &= (uint8_t)~mask;
+    *pixel |= (uint8_t)(((uint8_t)color & 0x03U) << shift);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -453,9 +456,40 @@ static void get_glyph(char c, uint8_t glyph[5])
 /* Public drawing API                                                          */
 /* -------------------------------------------------------------------------- */
 
+esp_err_t epaper_begin_frame(void)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    lock_display();
+    for (size_t i = 0; i < FB_CHUNKS; i++) {
+        s_fb[i] = heap_caps_malloc(FB_CHUNK_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        if (s_fb[i] == NULL) {
+            for (size_t j = 0; j < i; j++) {
+                heap_caps_free(s_fb[j]);
+                s_fb[j] = NULL;
+            }
+            unlock_display();
+            ESP_LOGE(TAG, "Cannot allocate framebuffer");
+            return ESP_ERR_NO_MEM;
+        }
+        memset(s_fb[i], 0x55, FB_CHUNK_SIZE);
+    }
+    unlock_display();
+    return ESP_OK;
+}
+
+void epaper_end_frame(void)
+{
+    lock_display();
+    for (size_t i = 0; i < FB_CHUNKS; i++) {
+        heap_caps_free(s_fb[i]);
+        s_fb[i] = NULL;
+    }
+    unlock_display();
+}
+
 void epaper_clear(epaper_color_t color)
 {
-    if (s_fb == NULL) {
+    if (s_fb[0] == NULL) {
         return;
     }
 
@@ -467,13 +501,13 @@ void epaper_clear(epaper_color_t color)
     );
 
     lock_display();
-    memset(s_fb, packed, EPAPER_BUF_BYTES);
+    for (size_t i = 0; i < FB_CHUNKS; i++) memset(s_fb[i], packed, FB_CHUNK_SIZE);
     unlock_display();
 }
 
 void epaper_set_pixel(int x, int y, epaper_color_t color)
 {
-    if (s_fb == NULL) {
+    if (s_fb[0] == NULL) {
         return;
     }
 
@@ -489,7 +523,7 @@ void epaper_fill_rect(
     int h,
     epaper_color_t color)
 {
-    if (s_fb == NULL || w <= 0 || h <= 0) {
+    if (s_fb[0] == NULL || w <= 0 || h <= 0) {
         return;
     }
 
@@ -526,7 +560,7 @@ void epaper_draw_rect(
     int thickness,
     epaper_color_t color)
 {
-    if (s_fb == NULL || w <= 0 || h <= 0 || thickness <= 0) {
+    if (s_fb[0] == NULL || w <= 0 || h <= 0 || thickness <= 0) {
         return;
     }
 
@@ -549,7 +583,7 @@ void epaper_draw_line(
     int thickness,
     epaper_color_t color)
 {
-    if (s_fb == NULL || thickness <= 0) {
+    if (s_fb[0] == NULL || thickness <= 0) {
         return;
     }
 
@@ -594,7 +628,7 @@ void epaper_draw_char_5x7(
     int scale,
     epaper_color_t color)
 {
-    if (s_fb == NULL || scale <= 0) {
+    if (s_fb[0] == NULL || scale <= 0) {
         return;
     }
 
@@ -629,7 +663,7 @@ void epaper_draw_text_5x7(
     int scale,
     epaper_color_t color)
 {
-    if (s_fb == NULL || text == NULL || scale <= 0) {
+    if (s_fb[0] == NULL || text == NULL || scale <= 0) {
         return;
     }
 
@@ -676,7 +710,7 @@ void epaper_draw_text_5x7(
 
 esp_err_t epaper_flush_and_sleep(void)
 {
-    if (!s_initialized || s_fb == NULL || s_spi == NULL) {
+    if (!s_initialized || s_fb[0] == NULL || s_spi == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -705,7 +739,10 @@ esp_err_t epaper_flush_and_sleep(void)
     }
 
     uint32_t t_start = esp_log_timestamp();
-    err = send_data_buffer(s_fb, EPAPER_BUF_BYTES);
+    for (size_t i = 0; i < FB_CHUNKS && err == ESP_OK; i++) {
+        size_t remaining = EPAPER_BUF_BYTES - i * FB_CHUNK_SIZE;
+        err = send_data_buffer(s_fb[i], remaining < FB_CHUNK_SIZE ? remaining : FB_CHUNK_SIZE);
+    }
     uint32_t t_end = esp_log_timestamp();
     if (err != ESP_OK) {
         goto cleanup;
@@ -804,18 +841,6 @@ esp_err_t epaper_init(const epaper_config_t *cfg)
         }
     }
 
-    s_fb = heap_caps_malloc(
-        EPAPER_BUF_BYTES,
-        MALLOC_CAP_DMA | MALLOC_CAP_8BIT
-    );
-
-    if (s_fb == NULL) {
-        ESP_LOGE(TAG, "Cannot allocate framebuffer");
-        return ESP_ERR_NO_MEM;
-    }
-
-    memset(s_fb, 0x55, EPAPER_BUF_BYTES);
-
     esp_err_t err = configure_gpio(cfg);
     if (err != ESP_OK) {
         goto fail;
@@ -890,7 +915,6 @@ esp_err_t epaper_init(const epaper_config_t *cfg)
     /*
      * Initial framebuffer: white.
      */
-    epaper_clear(EPAPER_COLOR_WHITE);
 
     ESP_LOGI(
         TAG,
@@ -913,9 +937,11 @@ fail:
         s_bus_owned = false;
     }
 
-    if (s_fb != NULL) {
-        heap_caps_free(s_fb);
-        s_fb = NULL;
+    if (s_fb[0] != NULL) {
+        for (size_t i = 0; i < FB_CHUNKS; i++) {
+            heap_caps_free(s_fb[i]);
+            s_fb[i] = NULL;
+        }
     }
 
     gpio_set_level(cfg->pwr_io_num, 0);
@@ -955,9 +981,11 @@ void epaper_deinit(void)
         s_bus_owned = false;
     }
 
-    if (s_fb != NULL) {
-        heap_caps_free(s_fb);
-        s_fb = NULL;
+    if (s_fb[0] != NULL) {
+        for (size_t i = 0; i < FB_CHUNKS; i++) {
+            heap_caps_free(s_fb[i]);
+            s_fb[i] = NULL;
+        }
     }
 
     gpio_set_level(s_cfg.pwr_io_num, 0);

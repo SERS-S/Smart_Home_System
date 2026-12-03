@@ -59,7 +59,7 @@
 
 #define MIC_RAW_CAPTURE_SAMPLES  1024  // 8 ms at 128 kHz -> 128 PCM16 samples at 16 kHz
 #define MIC_PCM_MAX_SAMPLES      1600 // 100 ms of mono PCM16, as advertised in MQTT
-#define MIC_PCM_QUEUE_LENGTH     4
+#define MIC_PCM_QUEUE_LENGTH     8    // 6 x 100 ms = up to 600 ms of queued audio
 #define MIC_WS_SEND_TIMEOUT_MS   1500
 // MAX4466 on the breadboard picks up strong RF bursts at the default TX power.
 // Espressif expresses the power limit in quarter-dBm: 44 = 11 dBm.
@@ -936,6 +936,15 @@ static void epaper_task(void *arg)
         }
 
         if (need_refresh) {
+            err = epaper_begin_frame();
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Cannot prepare display frame: %s", esp_err_to_name(err));
+                xSemaphoreTake(epaper_mutex, portMAX_DELAY);
+                s_force_redraw = true;
+                xSemaphoreGive(epaper_mutex);
+                vTaskDelay(pdMS_TO_TICKS(5000));
+                continue;
+            }
             time_t now = 0;
             struct tm timeinfo = {0};
             time(&now);
@@ -961,6 +970,7 @@ static void epaper_task(void *arg)
             mic_set_low_frequency_filter(true);
             err = epaper_flush_and_sleep();
             mic_set_low_frequency_filter(false);
+            epaper_end_frame();
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "E-paper update failed: %s", esp_err_to_name(err));
                 xSemaphoreTake(epaper_mutex, portMAX_DELAY);
