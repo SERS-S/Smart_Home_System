@@ -30,7 +30,7 @@ static const char *TAG = "temperature sensor";
 #define MQTT_TOPIC_INFO "telemetry/home/temperature/info"
 #define MQTT_TOPIC_SIGNAL "telemetry/home/temperature/signal"
 
-#define PUBLISH_PERIOD_MS 10000
+#define PUBLISH_PERIOD_MS 300000
 #define N_PROBS 30
 #define SENSOR_PERIOD_MS (PUBLISH_PERIOD_MS) / (N_PROBS)
 
@@ -316,7 +316,6 @@ void app_main(void)
 
     init_event_group(publish_connect);
 
-    /*
     if (xTaskCreate(
             telemetry_task,
             "telemetry",
@@ -331,7 +330,6 @@ void app_main(void)
             "Failed to create telemetry task"
         );
     }
-    */
 
     if (xTaskCreate(
             button_task,
