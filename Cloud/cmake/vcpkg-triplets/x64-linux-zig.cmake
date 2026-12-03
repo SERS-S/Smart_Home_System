@@ -5,7 +5,7 @@ set(VCPKG_CRT_LINKAGE dynamic)
 set(VCPKG_LIBRARY_LINKAGE static)
 set(VCPKG_BUILD_TYPE release)
 # vcpkg otherwise requires a host patchelf even for header-only Linux ports.
-# Vosk only depends on system libraries; the executable sets its own RPATH.
+# Use the system C++ runtime for Linux builds.
 set(VCPKG_FIXUP_ELF_RPATH OFF)
 
 set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE

@@ -335,11 +335,6 @@ cloud_deploy() {
             fi
         done
 
-        if [[ ! -s "$build_dir/lib/libvosk.so" ]]; then
-            printf ' !> Missing runtime library: %s\n' "$build_dir/lib/libvosk.so" >&2
-            exit 1
-        fi
-
         local libraries=()
         local library
         for library in "$build_dir/lib/"*.so "$build_dir/lib/"*.so.*; do
@@ -353,14 +348,10 @@ cloud_deploy() {
             fi
         done
 
-        local model_dir="$build_dir/models/vosk-model-small-ru-0.22"
-        local model_file
-        for model_file in am/final.mdl conf/model.conf graph/HCLr.fst; do
-            if [[ ! -s "$model_dir/$model_file" ]]; then
-                printf ' !> Missing Voice model file: %s\n' "$model_dir/$model_file" >&2
-                exit 1
-            fi
-        done
+        if [[ -z "${SPEECHKIT_API_KEY:-}" || "$SPEECHKIT_API_KEY" == *$'\n'* || "${SPEECHKIT_FOLDER_ID:-}" == *$'\n'* ]]; then
+            printf ' !> Set SPEECHKIT_API_KEY in Cloud/.env.\n' >&2
+            exit 1
+        fi
 
         # Check the server before stopping any running services.
         printf ' > > Checking server runtime\n'
@@ -384,7 +375,6 @@ cloud_deploy() {
                 exit 1
             fi
             "$runtime_linker" --list /bin/true >/dev/null
-            # The library cache also contains dependencies used only by libvosk.
             library_cache="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p)"
             for library in libstdc++.so.6 libgcc_s.so.1; do
                 if [[ "$library_cache" != *"$library"* ]]; then
@@ -394,6 +384,11 @@ cloud_deploy() {
             done
             install -d /etc/mosquitto /usr/local/bin /usr/local/lib/smart-home/ai-assistant /usr/local/share/smart-home/models
 EOF
+
+        # Install credentials through stdin; never embed them in the binary.
+        printf 'SPEECHKIT_API_KEY=%s\nSPEECHKIT_FOLDER_ID=%s\n' "$SPEECHKIT_API_KEY" "${SPEECHKIT_FOLDER_ID:-}" | \
+            sshpass -p "$PASSWORD" ssh -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" \
+            'umask 077; install -d -m 700 /etc/smart-home; cat > /etc/smart-home/voice.env; chmod 600 /etc/smart-home/voice.env'
 
         printf " > > Stopping Cloud services\n"
         sshpass -p "$PASSWORD" ssh -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" 'bash -s' <<'EOF'
@@ -426,13 +421,9 @@ EOF
             rm /usr/local/lib/smart-home/ai-assistant-linux.tar.gz
 EOF
 
-        run_step 'Загрузка динамических библиотек' \
-            scp -S "$SCRIPT_DIR/scripts/sshpass_ssh.sh" -P "$REMOTE_PORT" \
-            "${libraries[@]}" "$REMOTE_USER@$REMOTE_HOST:/usr/local/lib/smart-home/"
-
-        run_step 'Загрузка модели Voice' \
-            scp -r -S "$SCRIPT_DIR/scripts/sshpass_ssh.sh" -P "$REMOTE_PORT" \
-            "$model_dir" "$REMOTE_USER@$REMOTE_HOST:/usr/local/share/smart-home/models/"
+        if ((${#libraries[@]})); then
+            run_step 'Загрузка динамических библиотек' scp -S "$SCRIPT_DIR/scripts/sshpass_ssh.sh" -P "$REMOTE_PORT" "${libraries[@]}" "$REMOTE_USER@$REMOTE_HOST:/usr/local/lib/smart-home/"
+        fi
 
          printf "\n"
 

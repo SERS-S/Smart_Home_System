@@ -6,7 +6,6 @@
     "boost-asio",
     "boost-beast",
     "boost-system",
-    "vosk",
     "sqlite3",
     "nlohmann-json",
     "spdlog"
