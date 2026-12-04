@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"smart-home/control/internal/api"
 	"smart-home/control/internal/device"
 	"smart-home/control/internal/hab"
 
@@ -49,6 +50,7 @@ type State struct {
 	Hab           hab.State         `json:"hab"`
 	Journal       []JournalEntry    `json:"journal"`
 	Automation    *AutomationRule   `json:"automation"`
+	API           api.State         `json:"api"`
 }
 
 type WebServer struct {
@@ -105,6 +107,12 @@ func (s *WebServer) OnTemperatureChanged(state temperature.State, _ []string) {
 	s.state.Temperature = state.Copy()
 	s.notifyLocked()
 }
+func (s *WebServer) OnAPIChanged(state api.State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.API = state.Copy()
+	s.notifyLocked()
+}
 func (s *WebServer) OnMotorChanged(state motor.State, _ []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,6 +155,7 @@ func (s *WebServer) Snapshot() State {
 	snapshot := s.state
 	snapshot.Light, snapshot.Temperature = snapshot.Light.Copy(), snapshot.Temperature.Copy()
 	snapshot.Motor, snapshot.Hab = snapshot.Motor.Copy(), snapshot.Hab.Copy()
+	snapshot.API = snapshot.API.Copy()
 	snapshot.Journal = append([]JournalEntry{}, snapshot.Journal...)
 	snapshot.Automation = device.Clone(snapshot.Automation)
 	return snapshot

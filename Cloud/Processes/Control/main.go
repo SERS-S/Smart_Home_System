@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 
+	"smart-home/control/internal/api"
 	"smart-home/control/internal/assistant"
 	"smart-home/control/internal/automation"
 	"smart-home/control/internal/config"
@@ -54,6 +55,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	assistantClient := assistant.New(c, web.Snapshot)
 	automationController := automation.New(web.Snapshot, web.SetAutomation, motorDevice.DownTo)
 	voiceWorker := voice.New(c.QueueSize, assistantClient.Forward, logger)
+	apiReceiver := api.New(web.OnAPIChanged, logger)
 	web.SetCommands(webserver.Commands{StartVoice: habDevice.StartVoice, StopVoice: habDevice.StopVoice,
 		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo, AssistantText: assistantClient.SendText, SetAutomation: automationController.Set})
 	for _, suffix := range []string{"/info", "/signal"} {
@@ -67,6 +69,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 		transport.Route(c.Topics.Hab+suffix, habDevice)
 	}
 	transport.Route(c.Topics.Voice, voiceWorker)
+	transport.Route(api.WeatherTopic, apiReceiver)
 
 	var workers sync.WaitGroup
 	start := func(work func(context.Context)) {

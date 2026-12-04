@@ -31,6 +31,16 @@ type Curtain struct {
 	Position  *int `json:"position,omitempty"`
 }
 
+type Weather struct {
+	ReceivedAt time.Time       `json:"received_at"`
+	Retained   bool            `json:"retained"`
+	Data       json.RawMessage `json:"data"`
+}
+
+type API struct {
+	Weather *Weather `json:"weather"`
+}
+
 type Request struct {
 	ExpectReply bool      `json:"expect_reply,omitempty"`
 	RequestID   string    `json:"request_id"`
@@ -39,6 +49,7 @@ type Request struct {
 	Text        string    `json:"text"`
 	Timestamp   time.Time `json:"timestamp"`
 	Telemetry   Telemetry `json:"telemetry"`
+	API         API       `json:"api"`
 	Curtain     Curtain   `json:"curtain"`
 }
 
@@ -111,6 +122,12 @@ func (r Request) Validate(maxRunes int) error {
 	}
 	if r.Curtain.Position != nil && (*r.Curtain.Position < 0 || *r.Curtain.Position > 100) {
 		return fmt.Errorf("invalid curtain position")
+	}
+	if r.API.Weather != nil {
+		var data map[string]json.RawMessage
+		if r.API.Weather.ReceivedAt.IsZero() || len(r.API.Weather.Data) > 8192 || json.Unmarshal(r.API.Weather.Data, &data) != nil || data == nil {
+			return fmt.Errorf("invalid API weather data")
+		}
 	}
 	return nil
 }

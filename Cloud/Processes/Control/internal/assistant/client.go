@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"smart-home/control/internal/api"
 	"smart-home/control/internal/config"
 	"smart-home/control/internal/webserver"
 )
@@ -39,6 +40,7 @@ type request struct {
 		Illuminance sensor `json:"illuminance"`
 		Temperature sensor `json:"temperature"`
 	} `json:"telemetry"`
+	API     api.State `json:"api"`
 	Curtain struct {
 		Connected bool `json:"connected"`
 		Position  *int `json:"position,omitempty"`
@@ -139,6 +141,7 @@ func (c *Client) forward(ctx context.Context, text string, dedup bool) (string, 
 	}
 	state := c.snapshot()
 	frame := request{ExpectReply: !dedup, RequestID: id, SessionID: c.cfg.HabID, Source: "voice", Text: text, Timestamp: now.UTC()}
+	frame.API = state.API.Copy()
 	light, temp := state.Light, state.Temperature
 	frame.Telemetry.Illuminance = reading(state.MQTTConnected, light.DeviceID, light.ConnectionKnown, light.Connected, light.Illuminance, light.Unit, light.Timestamp, light.Serial)
 	frame.Telemetry.Temperature = reading(state.MQTTConnected, temp.DeviceID, temp.ConnectionKnown, temp.Connected, temp.Temperature, temp.Unit, temp.Timestamp, temp.Serial)
