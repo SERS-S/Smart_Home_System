@@ -27,6 +27,7 @@ func (s State) Copy() State {
 
 type Device struct {
 	*device.Inbox
+	watchdog device.InfoWatchdog
 	state    State
 	topic    string
 	onChange func(State, []string)
@@ -43,12 +44,16 @@ func New(c config.Config, onChange func(State, []string), logger *slog.Logger) *
 }
 
 func (d *Device) Run(ctx context.Context) {
+	d.watchdog.Start()
+	defer d.watchdog.Stop()
 	for {
+		before := d.state.Copy()
 		select {
 		case <-ctx.Done():
 			return
+		case <-d.watchdog.Timer():
+			d.watchdog.Expire(&d.state.Common)
 		case event := <-d.Events:
-			before := d.state.Copy()
 			if event.Message != nil {
 				if err := d.apply(*event.Message); err != nil {
 					d.logger.Warn("Ignoring invalid temperature message", "topic", event.Message.Topic, "error", err)
@@ -57,10 +62,10 @@ func (d *Device) Run(ctx context.Context) {
 			if event.Request != nil {
 				event.Request.Reply <- device.Reply{Err: fmt.Errorf("temperature has no control commands")}
 			}
-			after := d.state.Copy()
-			if changed := device.Changes(before, after); len(changed) > 0 && d.onChange != nil {
-				d.onChange(after, changed)
-			}
+		}
+		after := d.state.Copy()
+		if changed := device.Changes(before, after); len(changed) > 0 && d.onChange != nil {
+			d.onChange(after, changed)
 		}
 	}
 }
@@ -76,13 +81,16 @@ func (d *Device) apply(m device.Message) error {
 		d.state.Serial, d.state.Timestamp = &measurement.Serial, &measurement.Timestamp
 		d.state.Touch()
 	case d.topic + "/info":
+		if m.Retained {
+			return nil
+		}
 		info, err := device.ParseInfo(m.Payload, d.state.DeviceID)
 		if err != nil {
 			return err
 		}
-		d.state.ApplyInfo(info)
+		d.watchdog.Refresh(&d.state.Common, info)
 	case d.topic + "/signal":
-		_, err := d.state.Signal(m.Payload)
+		_, err := d.watchdog.Signal(&d.state.Common, m.Payload)
 		return err
 	default:
 		return fmt.Errorf("unexpected topic")

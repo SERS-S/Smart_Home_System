@@ -70,9 +70,6 @@
 #define DEVICE_ID                "hab_01"
 #define VERSION                  "0.1"
 
-#define PUBLISH_PERIOD_MS        120000
-#define N_PROBS                  30
-#define SENSOR_PERIOD_MS         ((PUBLISH_PERIOD_MS) / (N_PROBS))
 
 #define ESP_DISCONNECT           0x2001
 
@@ -395,7 +392,7 @@ static void info_task(void *args)
         wait_bits();
 
         if (adc_mutex != NULL && xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
-            if (s_hub_online && !s_mic_enabled && adc_handle != NULL) {
+            if (s_hub_online) {
                 publish_info(
                     DEVICE_ID,
                     VERSION,
@@ -405,7 +402,7 @@ static void info_task(void *args)
             xSemaphoreGive(adc_mutex);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(PUBLISH_PERIOD_MS));
+        vTaskDelay(pdMS_TO_TICKS(INFO_PERIOD_MS));
     }
 }
 

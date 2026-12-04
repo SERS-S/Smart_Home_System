@@ -36,7 +36,7 @@
 #define SENSOR_ADC_UNIT      ADC_UNIT_1
 #define SENSOR_ADC_CHANNEL   ADC_CHANNEL_6   // GPIO34
 
-#define PUBLISH_PERIOD_MS 600000
+#define PUBLISH_PERIOD_MS 300000
 #define N_PROBS 30
 #define SENSOR_PERIOD_MS (PUBLISH_PERIOD_MS) / (N_PROBS)
 
@@ -135,7 +135,7 @@ static void info_task(void *args)
         );
 
         vTaskDelay(
-            pdMS_TO_TICKS(PUBLISH_PERIOD_MS)
+            pdMS_TO_TICKS(INFO_PERIOD_MS)
         );
     }
 }
@@ -236,6 +236,7 @@ static esp_err_t n_times_read(float *result)
     float array[N_PROBS];
     float lux;
     int i;
+    TickType_t last_sample = xTaskGetTickCount();
 
     for (i = 0; i < N_PROBS; i++) {
         lux = read_lux();
@@ -248,8 +249,8 @@ static esp_err_t n_times_read(float *result)
             lux
         );
 
-        vTaskDelay(
-            pdMS_TO_TICKS(SENSOR_PERIOD_MS)
+        vTaskDelayUntil(
+            &last_sample, pdMS_TO_TICKS(SENSOR_PERIOD_MS)
         );
 
         if (!bits_is_set()) {

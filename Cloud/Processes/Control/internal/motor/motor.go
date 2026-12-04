@@ -28,6 +28,7 @@ func (s State) Copy() State {
 
 type Device struct {
 	*device.Inbox
+	watchdog  device.InfoWatchdog
 	state     State
 	tracker   *command.Tracker
 	cfg       config.Config
@@ -57,6 +58,8 @@ func (d *Device) DownTo(ctx context.Context, level int) (device.Result, error) {
 }
 
 func (d *Device) Run(ctx context.Context) {
+	d.watchdog.Start()
+	defer d.watchdog.Stop()
 	defer d.tracker.Cancel()
 	for {
 		before := d.snapshot()
@@ -65,6 +68,9 @@ func (d *Device) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-d.watchdog.Timer():
+			d.watchdog.Expire(&d.state.Common)
+			d.tracker.Cancel()
 		case <-d.tracker.Timer():
 			d.tracker.Tick()
 		case result := <-d.tracker.Results():
@@ -170,6 +176,9 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 		d.tracker.Observe(ctx, incoming.ID, action, d.cfg.MotorRetry.Interval*time.Duration(d.cfg.MotorRetry.Attempts))
 		d.state.TargetLevel = device.Clone(incoming.Level)
 	case d.cfg.Topics.Motor + "/info":
+		if m.Retained {
+			return nil
+		}
 		info, err := device.ParseInfo(m.Payload, d.state.DeviceID)
 		if err != nil {
 			return err
@@ -180,7 +189,7 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 		if info.Level != nil && (*info.Level < 0 || *info.Level > 100) {
 			return device.ErrInvalidCommand
 		}
-		d.state.ApplyInfo(info)
+		d.watchdog.Refresh(&d.state.Common, info)
 		if info.State != nil {
 			d.state.State = *info.State
 			// Legacy info reports the two end positions.
@@ -194,7 +203,7 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 			d.state.Level = device.Clone(info.Level)
 		}
 	case d.cfg.Topics.Motor + "/signal":
-		if _, err := d.state.Signal(m.Payload); err != nil {
+		if _, err := d.watchdog.Signal(&d.state.Common, m.Payload); err != nil {
 			return err
 		}
 		if !d.state.Connected {

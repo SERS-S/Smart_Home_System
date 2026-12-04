@@ -35,6 +35,7 @@ func (s State) Copy() State {
 
 type Device struct {
 	*device.Inbox
+	watchdog    device.InfoWatchdog
 	state       State
 	tracker     *command.Tracker
 	cfg         config.Config
@@ -62,6 +63,8 @@ func (d *Device) StopVoice(ctx context.Context) (device.Result, error)  { return
 func (d *Device) StartVoice(ctx context.Context) (device.Result, error) { return d.Call(ctx, "start") }
 
 func (d *Device) Run(ctx context.Context) {
+	d.watchdog.Start()
+	defer d.watchdog.Stop()
 	defer d.tracker.Cancel()
 	defer d.stopDataTimer()
 	for {
@@ -71,6 +74,10 @@ func (d *Device) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-d.watchdog.Timer():
+			d.watchdog.Expire(&d.state.Common)
+			d.tracker.Cancel()
+			d.state.Recording, d.state.RequestedRecording = nil, nil
 		case <-d.tracker.Timer():
 			d.tracker.Tick()
 		case <-d.dataTimer():
@@ -169,13 +176,16 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 	case d.cfg.Topics.Temperature + "/data":
 		return d.measurement(ctx, m, 1)
 	case d.cfg.Topics.Hab + "/info":
+		if m.Retained {
+			return nil
+		}
 		info, err := device.ParseInfo(m.Payload, d.state.DeviceID)
 		if err != nil {
 			return err
 		}
-		d.state.ApplyInfo(info)
+		d.watchdog.Refresh(&d.state.Common, info)
 	case d.cfg.Topics.Hab + "/signal":
-		connected, err := d.state.Signal(m.Payload)
+		connected, err := d.watchdog.Signal(&d.state.Common, m.Payload)
 		if err != nil {
 			return err
 		}

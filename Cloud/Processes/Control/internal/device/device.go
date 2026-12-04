@@ -69,6 +69,42 @@ func (c *Common) Signal(payload []byte) (newConnection bool, err error) {
 	return newConnection, nil
 }
 
+const InfoTimeout = 2 * time.Minute
+
+// InfoWatchdog belongs to one device's Run goroutine. Only a fresh, valid
+// info packet renews its deadline; other traffic does not prove liveness.
+type InfoWatchdog struct {
+	timer   *time.Timer
+	expired bool
+}
+
+func (w *InfoWatchdog) Start()                  { w.timer = time.NewTimer(InfoTimeout) }
+func (w *InfoWatchdog) Stop()                   { w.timer.Stop() }
+func (w *InfoWatchdog) Timer() <-chan time.Time { return w.timer.C }
+
+func (w *InfoWatchdog) Refresh(c *Common, i Info) {
+	w.timer.Reset(InfoTimeout)
+	w.expired = false
+	c.ApplyInfo(i)
+	c.Connected, c.ConnectionKnown = true, true
+}
+
+func (w *InfoWatchdog) Expire(c *Common) {
+	w.expired = true
+	c.Connected, c.ConnectionKnown = false, true
+}
+
+// A connection signal is useful for immediate transitions, but cannot
+// resurrect a timed-out device without a fresh info packet.
+func (w *InfoWatchdog) Signal(c *Common, payload []byte) (bool, error) {
+	connected, err := c.Signal(payload)
+	if err == nil && w.expired {
+		c.Connected, c.ConnectionKnown = false, true
+		return false, nil
+	}
+	return connected, err
+}
+
 type Info struct {
 	DeviceID  string          `json:"device_id"`
 	BatteryMV *float64        `json:"battery_mv"`

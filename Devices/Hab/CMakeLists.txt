@@ -3,4 +3,4 @@ set(EXTRA_COMPONENT_DIRS
     "../Common/components"
 )
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(shs_device_light_sensor)
+project(shs_device_hab)

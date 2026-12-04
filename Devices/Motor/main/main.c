@@ -43,7 +43,7 @@ static const char *TAG = "motor_controller";
 #define MQTT_TOPIC_INFO         "motor/home/info"
 #define MQTT_TOPIC_SIGNAL       "motor/home/signal"
 
-#define INFO_PERIOD_MS          600000
+#define INFO_PERIOD_MS          60000
 
 /* ================= Распиновка ESP32 <-> TMC2209 ================= */
 #define LED_BUILTIN             GPIO_NUM_2

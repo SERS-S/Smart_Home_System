@@ -148,6 +148,7 @@ static esp_err_t n_times_read(float *result)
     float array[N_PROBS];
     float temperature;
     int i;
+    TickType_t last_sample = xTaskGetTickCount();
 
     for (i = 0; i < N_PROBS; i++) {
         esp_err_t err =
@@ -172,8 +173,8 @@ static esp_err_t n_times_read(float *result)
 
             return err;
         }
-        vTaskDelay(
-            pdMS_TO_TICKS(SENSOR_PERIOD_MS)
+        vTaskDelayUntil(
+            &last_sample, pdMS_TO_TICKS(SENSOR_PERIOD_MS)
         );
 
         if (!bits_is_set()) {
@@ -237,7 +238,7 @@ static void info_task(void *args)
         );
 
         vTaskDelay(
-            pdMS_TO_TICKS(PUBLISH_PERIOD_MS)
+            pdMS_TO_TICKS(INFO_PERIOD_MS)
         );
     }
 }

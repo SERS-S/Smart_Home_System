@@ -1,3 +1,5 @@
+#include <stdbool.h>
+
 #include "esp_log.h"
 #include "esp_err.h"
 
@@ -56,24 +58,14 @@ void publish_info(
 )
 {
     int raw = 0;
-
-    esp_err_t err = adc_oneshot_read(
-        adc_handle,
-        VOLTAGE_ADC_CHANNEL,
-        &raw
-    );
-
-    if (err != ESP_OK) {
-        ESP_LOGE(
-            TAG,
-            "Voltage ADC read failed: %s",
-            esp_err_to_name(err)
-        );
-
-        return;
+    bool measured = false;
+    if (adc_handle != NULL) {
+        esp_err_t err = adc_oneshot_read(adc_handle, VOLTAGE_ADC_CHANNEL, &raw);
+        measured = err == ESP_OK;
+        if (!measured) {
+            ESP_LOGE(TAG, "Voltage ADC read failed: %s", esp_err_to_name(err));
+        }
     }
-
-    float voltage = raw_to_volt(raw);
 
     cJSON *root = cJSON_CreateObject();
 
@@ -88,17 +80,10 @@ void publish_info(
         device_id
     );
 
-    cJSON_AddNumberToObject(
-        root,
-        "voltage",
-        voltage
-    );
-
-    cJSON_AddNumberToObject(
-        root,
-        "raw_voltage",
-        raw
-    );
+    if (measured) {
+        cJSON_AddNumberToObject(root, "voltage", raw_to_volt(raw));
+        cJSON_AddNumberToObject(root, "raw_voltage", raw);
+    }
 
     cJSON_AddStringToObject(
         root,
