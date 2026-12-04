@@ -1,4 +1,4 @@
-// Package protocol defines the one-way Control -> ASSISTANT UNIX-socket envelope.
+// Package protocol defines the Control and ASSISTANT UNIX-socket envelope.
 package protocol
 
 import (
@@ -32,13 +32,14 @@ type Curtain struct {
 }
 
 type Request struct {
-	RequestID string    `json:"request_id"`
-	SessionID string    `json:"session_id"`
-	Source    string    `json:"source"`
-	Text      string    `json:"text"`
-	Timestamp time.Time `json:"timestamp"`
-	Telemetry Telemetry `json:"telemetry"`
-	Curtain   Curtain   `json:"curtain"`
+	ExpectReply bool      `json:"expect_reply,omitempty"`
+	RequestID   string    `json:"request_id"`
+	SessionID   string    `json:"session_id"`
+	Source      string    `json:"source"`
+	Text        string    `json:"text"`
+	Timestamp   time.Time `json:"timestamp"`
+	Telemetry   Telemetry `json:"telemetry"`
+	Curtain     Curtain   `json:"curtain"`
 }
 
 // HasWakeWord accepts the separate Cyrillic word Ассистент in any case.

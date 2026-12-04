@@ -173,9 +173,7 @@ function bootstrap() {
     else if (requested === false && ['pending', 'sent'].includes(hub?.operation?.status)) status = 'Выключение запрошено';
     else if (hub?.operation && ['timed_out', 'failed'].includes(hub.operation.status)) status = 'Нет подтверждения';
     $('mic-state').textContent = status;
-    $('assistant-status').textContent = status;
     $('hab-operation').textContent = operationStatus(hub?.operation);
-    $('voice-wave').classList.toggle('paused', !isOnline(hub) || confirmed !== true);
   }
 
   function renderJournal() {
@@ -267,6 +265,26 @@ function bootstrap() {
   $('open-curtain').addEventListener('click', () => {
     draftLevel = null;
     void command('/api/motor/up', { level: 100 }, 'motor');
+  });
+  $('assistant-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const input = $('assistant-input');
+    const text = input.value.trim();
+    if (!text) return;
+    const button = $('assistant-send');
+    button.disabled = true;
+    $('assistant-message').textContent = 'Ожидаем ответ…';
+    try {
+      const response = await fetch('/api/assistant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      if (!response.ok) throw new Error('Не удалось отправить команду');
+      const result = await response.json();
+      input.value = '';
+      $('assistant-message').textContent = result.answer;
+    } catch (error) {
+      $('assistant-message').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
   });
   $('close-curtain').addEventListener('click', () => {
     draftLevel = null;

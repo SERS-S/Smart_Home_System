@@ -111,10 +111,9 @@
           <div class="device-caption" id="hab-id">—</div>
         </section>
         <section class="panel voice-card" id="voice">
-          <div class="panel-head"><div><div class="overline">ГОЛОСОВОЕ УПРАВЛЕНИЕ</div><h3>AI-ассистент</h3></div><span class="soft-pill">Скоро</span></div>
-          <div class="voice-main"><span class="wave paused" id="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span><b id="assistant-status">Микрофон не подключён</b><small>Голосовые команды появятся здесь</small></span></div>
-          <p class="placeholder-copy">Дом будет понимать вас с полуслова.<br>А пока управляйте устройствами с панели.</p>
-          <div class="command-form"><input class="command-input" placeholder="Ассистент готовится к запуску…" aria-label="Ассистент пока недоступен" disabled><button class="btn" disabled aria-label="Отправка пока недоступна"><svg class="icon"><use href="#i-send"/></svg></button></div>
+          <div class="panel-head"><div><div class="overline">УПРАВЛЕНИЕ ДОМОМ</div><h3>AI-ассистент</h3></div></div>
+          <form class="command-form" id="assistant-form"><input class="command-input" id="assistant-input" placeholder="Напишите команду" aria-label="Команда ассистенту" maxlength="4000" required><button class="btn" id="assistant-send" type="submit" aria-label="Отправить команду"><svg class="icon"><use href="#i-send"/></svg></button></form>
+          <small id="assistant-message" role="status" aria-live="polite"></small>
         </section>
       </div>
       <div class="bottom-grid">

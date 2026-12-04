@@ -3,6 +3,7 @@ package assistant
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +32,16 @@ type Service struct {
 	output io.Writer
 	logger *slog.Logger
 	store  *ledger.Store
-	queue  chan protocol.Request
+	queue  chan job
+}
+
+type result struct {
+	Answer string `json:"answer,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+type job struct {
+	request protocol.Request
+	reply   chan result
 }
 
 func New(c config.Config, agent Agent, output io.Writer, logger *slog.Logger) (*Service, error) {
@@ -39,18 +49,24 @@ func New(c config.Config, agent Agent, output io.Writer, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
-	return &Service{c, agent, output, logger, store, make(chan protocol.Request, c.QueueSize)}, nil
+	return &Service{c, agent, output, logger, store, make(chan job, c.QueueSize)}, nil
 }
 func (s *Service) Submit(ctx context.Context, request protocol.Request) error {
+	return s.submit(ctx, request, nil)
+}
+func (s *Service) submit(ctx context.Context, request protocol.Request, reply chan result) error {
 	if err := request.Validate(s.cfg.MaxTextRunes); err != nil {
 		return err
 	}
 	if !protocol.HasWakeWord(request.Text) {
+		if reply != nil {
+			return fmt.Errorf("missing wake word")
+		}
 		return nil
 	}
 	request.RequestID = strings.ToLower(request.RequestID)
 	select {
-	case s.queue <- request:
+	case s.queue <- job{request: request, reply: reply}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -63,7 +79,13 @@ func (s *Service) Worker(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case request := <-s.queue:
+		case item := <-s.queue:
+			request := item.request
+			respond := func(r result) {
+				if item.reply != nil {
+					item.reply <- r
+				}
+			}
 			if wait := time.Until(last.Add(interval)); wait > 0 {
 				timer := time.NewTimer(wait)
 				select {
@@ -75,40 +97,49 @@ func (s *Service) Worker(ctx context.Context) {
 			}
 			if time.Since(request.Timestamp) > s.cfg.AgentTimeout {
 				s.logger.Warn("ASSISTANT request expired in queue", "request_id", request.RequestID)
+				respond(result{Error: "request expired"})
 				continue
 			}
 			if !s.agent.Ready() {
 				s.logger.Warn("ASSISTANT agent is not configured or unavailable", "request_id", request.RequestID)
+				respond(result{Error: "assistant unavailable"})
 				continue
 			}
 			fresh, err := s.store.Begin(request)
 			if err != nil {
 				s.logger.Error("ASSISTANT request rejected", "request_id", request.RequestID, "error", err)
+				respond(result{Error: "request rejected"})
 				continue
 			}
 			if !fresh {
 				s.logger.Info("ASSISTANT duplicate request ignored", "request_id", request.RequestID)
+				respond(result{Error: "duplicate request"})
 				continue
 			}
 			last = time.Now()
-			s.process(ctx, request)
+			answer, err := s.process(ctx, request)
+			if err != nil {
+				respond(result{Error: "assistant request failed"})
+			} else {
+				respond(result{Answer: answer})
+			}
 		}
 	}
 }
-func (s *Service) process(parent context.Context, request protocol.Request) {
+func (s *Service) process(parent context.Context, request protocol.Request) (string, error) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(parent, s.cfg.AgentTimeout)
 	defer cancel()
 	turn := s.cfg.Join(".runtime", "turns", request.RequestID)
 	if err := os.MkdirAll(turn, 0700); err != nil {
 		s.failed(request.RequestID, "turn_prepare_failed")
-		return
+		return "", fmt.Errorf("turn preparation failed")
 	}
 	defer os.RemoveAll(turn)
 	expiry := strconv.FormatInt(time.Now().Add(s.cfg.AgentTimeout).Unix(), 10)
 	if err := os.WriteFile(filepath.Join(turn, "permit"), []byte(expiry+"\n"), 0600); err != nil {
 		s.failed(request.RequestID, "turn_prepare_failed")
-		return
+		return "", fmt.Errorf("turn preparation failed")
 	}
 	answer, err := s.agent.Complete(ctx, request.Normalize(time.Now().UTC(), s.cfg.SensorMaxAge))
 	// Revoke permission before another request can start; timed-out late tool
@@ -117,21 +148,21 @@ func (s *Service) process(parent context.Context, request protocol.Request) {
 	if err != nil {
 		s.failed(request.RequestID, "agent_failed")
 		s.logger.Warn("ASSISTANT agent request failed", "request_id", request.RequestID, "error", err, "duration", time.Since(started))
-		return
+		return "", err
 	}
 	if strings.TrimSpace(answer) == "" {
 		s.failed(request.RequestID, "empty_answer")
-		return
+		return "", fmt.Errorf("empty answer")
 	}
 	if err := s.store.Finish(request.RequestID, "completed"); err != nil {
 		s.logger.Error("ASSISTANT completion could not be recorded", "request_id", request.RequestID)
-		return
+		return "", err
 	}
 	if _, err := fmt.Fprintln(s.output, strings.TrimSpace(answer)); err != nil {
 		s.logger.Error("ASSISTANT stdout failed", "request_id", request.RequestID)
-		return
 	}
 	s.logger.Info("ASSISTANT request completed", "request_id", request.RequestID, "duration", time.Since(started))
+	return strings.TrimSpace(answer), nil
 }
 func (s *Service) failed(id, code string) {
 	if err := s.store.Finish(id, code); err != nil {
@@ -139,7 +170,7 @@ func (s *Service) failed(id, code string) {
 	}
 }
 
-// Serve accepts newline-delimited JSON and deliberately writes no replies.
+// Serve accepts newline-delimited JSON; requests can opt in to a reply.
 // Closing Control's connection does not cancel an accepted assistant request.
 func (s *Service) Serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -204,8 +235,27 @@ func (s *Service) Serve(ctx context.Context) error {
 						s.logger.Warn("Invalid ASSISTANT frame", "error", err)
 						continue
 					}
-					if err := s.Submit(ctx, request); err != nil && ctx.Err() == nil {
-						s.logger.Warn("ASSISTANT frame rejected", "error", err)
+					var reply chan result
+					if request.ExpectReply {
+						reply = make(chan result, 1)
+					}
+					if err := s.submit(ctx, request, reply); err != nil {
+						if reply != nil {
+							_ = json.NewEncoder(connection).Encode(result{Error: "request rejected"})
+						}
+						if ctx.Err() == nil {
+							s.logger.Warn("ASSISTANT frame rejected", "error", err)
+						}
+						continue
+					}
+					if reply != nil {
+						select {
+						case response := <-reply:
+							_ = connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
+							_ = json.NewEncoder(connection).Encode(response)
+						case <-ctx.Done():
+							return
+						}
 					}
 				}
 				if err := scanner.Err(); err != nil && ctx.Err() == nil {

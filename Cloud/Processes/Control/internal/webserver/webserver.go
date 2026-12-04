@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"smart-home/control/internal/device"
 	"smart-home/control/internal/hab"
@@ -25,6 +27,7 @@ type LevelCommand func(context.Context, int) (device.Result, error)
 type Commands struct {
 	StartVoice, StopVoice, MotorUp, MotorDown Command
 	MotorUpTo, MotorDownTo                    LevelCommand
+	AssistantText                             func(context.Context, string) (string, error)
 }
 type JournalEntry struct {
 	ID        string    `json:"id"`
@@ -55,6 +58,7 @@ func New(static fs.FS, timeout time.Duration) *WebServer {
 	s := &WebServer{subscribers: make(map[chan struct{}]struct{}), timeout: timeout, mux: http.NewServeMux()}
 	s.mux.HandleFunc("GET /api/state", s.getState)
 	s.mux.HandleFunc("GET /api/events", s.events)
+	s.mux.HandleFunc("POST /api/assistant", s.assistantText)
 	s.mux.HandleFunc("POST /api/hab/voice/start", func(w http.ResponseWriter, r *http.Request) { s.command(w, r, s.commands.StartVoice) })
 	s.mux.HandleFunc("POST /api/hab/voice/stop", func(w http.ResponseWriter, r *http.Request) { s.command(w, r, s.commands.StopVoice) })
 	s.mux.HandleFunc("POST /api/motor/up", func(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +144,33 @@ func jsonResponse(w http.ResponseWriter, status int, value any) {
 }
 func (s *WebServer) getState(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, s.Snapshot())
+}
+func (s *WebServer) assistantText(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text string `json:"text"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || strings.TrimSpace(body.Text) == "" || utf8.RuneCountInString(body.Text) > 4000 {
+		jsonResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid text"})
+		return
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		jsonResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if s.commands.AssistantText == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "assistant unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	answer, err := s.commands.AssistantText(ctx, body.Text)
+	if err != nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "assistant unavailable"})
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]string{"answer": answer})
 }
 func (s *WebServer) command(w http.ResponseWriter, r *http.Request, callback Command) {
 	if callback == nil {

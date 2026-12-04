@@ -1,13 +1,15 @@
-// Package assistant forwards voice requests over a one-way local UNIX stream.
+// Package assistant forwards voice and text requests over a local UNIX stream.
 package assistant
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -27,12 +29,13 @@ type sensor struct {
 	Serial     *uint64    `json:"serial,omitempty"`
 }
 type request struct {
-	RequestID string    `json:"request_id"`
-	SessionID string    `json:"session_id"`
-	Source    string    `json:"source"`
-	Text      string    `json:"text"`
-	Timestamp time.Time `json:"timestamp"`
-	Telemetry struct {
+	ExpectReply bool      `json:"expect_reply,omitempty"`
+	RequestID   string    `json:"request_id"`
+	SessionID   string    `json:"session_id"`
+	Source      string    `json:"source"`
+	Text        string    `json:"text"`
+	Timestamp   time.Time `json:"timestamp"`
+	Telemetry   struct {
 		Illuminance sensor `json:"illuminance"`
 		Temperature sensor `json:"temperature"`
 	} `json:"telemetry"`
@@ -82,8 +85,27 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 	if !c.cfg.AssistantEnabled || !HasWakeWord(text) {
 		return nil
 	}
+	_, err := c.forward(ctx, text, true)
+	return err
+}
+
+// SendText submits an explicit user request without voice wake-word or dedup rules.
+func (c *Client) SendText(ctx context.Context, text string) (string, error) {
+	if !c.cfg.AssistantEnabled {
+		return "", fmt.Errorf("assistant disabled")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", fmt.Errorf("empty assistant request")
+	}
+	if !HasWakeWord(text) {
+		text = "Ассистент, " + text
+	}
+	return c.forward(ctx, text, false)
+}
+
+func (c *Client) forward(ctx context.Context, text string, dedup bool) (string, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	fingerprint := sha256.Sum256([]byte(strings.ToLower(strings.Join(strings.Fields(text), " "))))
 	now := time.Now()
 	for key, accepted := range c.seen {
@@ -91,8 +113,9 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 			delete(c.seen, key)
 		}
 	}
-	if _, duplicate := c.seen[fingerprint]; duplicate {
-		return nil
+	if _, duplicate := c.seen[fingerprint]; dedup && duplicate {
+		c.mu.Unlock()
+		return "", nil
 	}
 	// A failed write may already have reached the receiver; never replay it
 	// automatically with a new ID when MQTT redelivers the same utterance.
@@ -106,13 +129,16 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 		}
 		delete(c.seen, oldest)
 	}
-	c.seen[fingerprint] = now
+	if dedup {
+		c.seen[fingerprint] = now
+	}
+	c.mu.Unlock()
 	id, err := newID()
 	if err != nil {
-		return err
+		return "", err
 	}
 	state := c.snapshot()
-	frame := request{RequestID: id, SessionID: c.cfg.HabID, Source: "voice", Text: text, Timestamp: now.UTC()}
+	frame := request{ExpectReply: !dedup, RequestID: id, SessionID: c.cfg.HabID, Source: "voice", Text: text, Timestamp: now.UTC()}
 	light, temp := state.Light, state.Temperature
 	frame.Telemetry.Illuminance = reading(state.MQTTConnected, light.DeviceID, light.ConnectionKnown, light.Connected, light.Illuminance, light.Unit, light.Timestamp, light.Serial)
 	frame.Telemetry.Temperature = reading(state.MQTTConnected, temp.DeviceID, temp.ConnectionKnown, temp.Connected, temp.Temperature, temp.Unit, temp.Timestamp, temp.Serial)
@@ -122,13 +148,13 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 	}
 	data, err := json.Marshal(frame)
 	if err != nil {
-		return err
+		return "", err
 	}
 	data = append(data, '\n')
 	dialer := net.Dialer{Timeout: c.cfg.AssistantWriteTimeout}
 	connection, err := dialer.DialContext(ctx, "unix", c.cfg.AssistantSocketPath)
 	if err != nil {
-		return fmt.Errorf("ASSISTANT UNIX socket unavailable")
+		return "", fmt.Errorf("ASSISTANT UNIX socket unavailable")
 	}
 	defer connection.Close()
 	_ = connection.SetWriteDeadline(time.Now().Add(c.cfg.AssistantWriteTimeout))
@@ -137,9 +163,28 @@ func (c *Client) Forward(ctx context.Context, text string) error {
 	for len(data) > 0 {
 		written, err := connection.Write(data)
 		if err != nil {
-			return fmt.Errorf("ASSISTANT frame delivery failed; it will not be retried automatically")
+			return "", fmt.Errorf("ASSISTANT frame delivery failed; it will not be retried automatically")
 		}
 		data = data[written:]
 	}
-	return nil // AI-Assistant prints its answer itself; there is no read/reply.
+	if dedup {
+		return "", nil
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = connection.SetReadDeadline(deadline)
+	}
+	var response struct {
+		Answer string `json:"answer"`
+		Error  string `json:"error"`
+	}
+	if err := json.NewDecoder(bufio.NewReader(io.LimitReader(connection, 262144))).Decode(&response); err != nil {
+		return "", fmt.Errorf("assistant response unavailable: %w", err)
+	}
+	if response.Error != "" {
+		return "", fmt.Errorf("assistant: %s", response.Error)
+	}
+	if strings.TrimSpace(response.Answer) == "" {
+		return "", fmt.Errorf("empty assistant response")
+	}
+	return response.Answer, nil
 }

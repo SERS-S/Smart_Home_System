@@ -53,7 +53,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	assistantClient := assistant.New(c, web.Snapshot)
 	voiceWorker := voice.New(c.QueueSize, assistantClient.Forward, logger)
 	web.SetCommands(webserver.Commands{StartVoice: habDevice.StartVoice, StopVoice: habDevice.StopVoice,
-		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo})
+		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo, AssistantText: assistantClient.SendText})
 	for _, suffix := range []string{"/info", "/signal"} {
 		transport.Route(c.Topics.Light+suffix, lightDevice)
 		transport.Route(c.Topics.Temperature+suffix, temperatureDevice)
