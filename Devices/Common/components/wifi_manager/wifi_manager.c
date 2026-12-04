@@ -192,6 +192,8 @@ esp_err_t wifi_manager_init(void)
 
 void wifi_manager_wait_connected(void)
 {
+    ESP_LOGI(TAG, "wi-fi: %s\n", WIFI_SSID);
+    
     if (wifi_event_group == NULL) {
         ESP_LOGE(
             TAG,

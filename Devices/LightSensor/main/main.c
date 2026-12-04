@@ -36,7 +36,7 @@
 #define SENSOR_ADC_UNIT      ADC_UNIT_1
 #define SENSOR_ADC_CHANNEL   ADC_CHANNEL_6   // GPIO34
 
-#define PUBLISH_PERIOD_MS 600000
+#define PUBLISH_PERIOD_MS 180000
 #define N_PROBS 30
 #define SENSOR_PERIOD_MS (PUBLISH_PERIOD_MS) / (N_PROBS)
 
@@ -318,6 +318,7 @@ static void publish_disconnect(void)
     gpio_set_level(LED_BUILTIN, 0);
 }
 
+
 static void button_task(void *arg)
 {
     (void)arg;
@@ -328,6 +329,7 @@ static void button_task(void *arg)
             publish_disconnect,
             publish_connect
         );
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 

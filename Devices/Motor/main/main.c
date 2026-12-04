@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -59,21 +60,52 @@ static const char *TAG = "motor_controller";
 #define TMC_SLAVE_ADDR          0x00
 
 /* ================= Параметры тока и мотора JK42HM34-1334A ================= */
-#define TMC_RSENSE_OHM          0.11f
-#define MOTOR_IRUN_MA_RMS       720
-#define MOTOR_IHOLD_MA_RMS      170
-#define MOTOR_IHOLDDELAY        6
-#define DISABLE_DRIVER_WHEN_IDLE 1
+#define TMC_RSENSE_OHM          0.11f   /* Не менять (номинал резисторов R110 на плате TMC2209) */
 
-/* JK42HM34-1334A: 0.9°/шаг = 400 полных шагов/об. При 8 микрошагах (+интерполяция 256) = 3200 мкшагов/об */
+/* --- КРУТЯЩИЙ МОМЕНТ (ТЯГА) ---
+ * Главный параметр тяги — ток движения MOTOR_IRUN_MA_RMS:
+ *   - 720      = ~75% тяги (меньше греется, мягче для питания без конденсатора)
+ *   - 830–880  = ~90% тяги (оптимальный максимум без перегрева мотора и драйвера)
+ *   - 940      = 100% паспортного тока JK42HM34-1334A (1.33 А пик = 0.94 А RMS).
+ *                Выше 940 ставить нельзя! При 850+ желателен радиатор на TMC2209.
+ * ВАЖНО: Чем НИЖЕ скорость (больше STEP_DELAY_MIN_US), тем ВЫШЕ реальная тяга мотора!
+ */
+#define MOTOR_IRUN_MA_RMS       830     /* Рабочий ток при движении (мА RMS) -> тяга */
+#define MOTOR_IHOLD_MA_RMS      200     /* Ток удержания вала (мА RMS), если DISABLE_DRIVER_WHEN_IDLE = 0 */
+#define MOTOR_IHOLDDELAY        6       /* Через сколько пауз после стопа ток снижается до IHOLD (0..15) */
+#define DISABLE_DRIVER_WHEN_IDLE 1      /* 1 = полностью обесточивать мотор в покое (0 А, не греется)
+                                           0 = удерживать вал на месте током IHOLD (если груз тянет назад) */
+
+/* --- КОЛИЧЕСТВО ПОВОРОТОВ И УГОЛ (полный ход 0% <-> 100%) ---
+ * JK42HM34-1334A имеет 400 полных шагов на 1 оборот (0.9°/шаг).
+ * Делитель микрошага MICROSTEPS_MRES меняет плавность и точность:
+ *   4 = 16 мкшагов -> STEPS_PER_REV = (400 * 16) = 6400  (очень плавно, медленнее)
+ *   5 =  8 мкшагов -> STEPS_PER_REV = (400 * 8)  = 3200  (оптимальный баланс)
+ *   6 =  4 мкшага  -> STEPS_PER_REV = (400 * 4)  = 1600  (быстрее, ESP32 легче)
+ *   7 =  2 мкшага  -> STEPS_PER_REV = (400 * 2)  = 800   (очень быстро, чуть громче)
+ *   8 =  1 шаг     -> STEPS_PER_REV = (400 * 1)  = 400   (макс. тяга на низких оборотах, заметный шум)
+ */
 #define MICROSTEPS_MRES         5
-#define STEPS_PER_REV           (400 * 8)
-#define TOTAL_TRAVEL_STEPS      (STEPS_PER_REV * 5)
+#define STEPS_PER_REV           (400 * 8)   /* Должен точно совпадать с множителем MICROSTEPS_MRES! */
 
-#define STEP_DELAY_MIN_US       450
-#define STEP_DELAY_MAX_US       1600
-#define RAMP_STEPS              400
-#define DIR_UP_LEVEL            1
+/* Максимальный ход от 0% (down) до 100% (up):
+ *   В оборотах: (STEPS_PER_REV * N)              -> например * 5 (5 оборотов), * 10 (10 оборотов)
+ *   Дробно:     ((STEPS_PER_REV * 5) / 2)        -> 2.5 оборота
+ *   В градусах: ((STEPS_PER_REV * УГОЛ) / 360)   -> например * 90 / 360 (90°), * 180 / 360 (180°)
+ */
+#define TOTAL_TRAVEL_STEPS      (STEPS_PER_REV * 25)
+
+/* --- СКОРОСТЬ ВРАЩЕНИЯ И РАЗГОН ---
+ * Обороты в секунду = 1 000 000 / (STEPS_PER_REV * STEP_DELAY_MIN_US)
+ * Например, при STEPS_PER_REV=3200:
+ *   - 220 мкс -> ~1.42 об/с (~85 об/мин) — быстро, но тяга ниже
+ *   - 350 мкс -> ~0.89 об/с (~53 об/мин) — баланс скорости и тяги
+ *   - 500 мкс -> ~0.62 об/с (~37 об/мин) — медленнее, но заметно больше тяги
+ */
+#define STEP_DELAY_MIN_US       320     /* Максимальная скорость: МЕНЬШЕ число = БЫСТРЕЕ крутит (не ниже ~180) */
+#define STEP_DELAY_MAX_US       1200    /* Стартовая скорость: БОЛЬШЕ число = мягче старт под нагрузкой */
+#define RAMP_STEPS              300     /* Плавность разгона/торможения в микрошагах (больше = плавнее, без рывков) */
+#define DIR_UP_LEVEL            1       /* Направление для команды "up": 1 или 0 (поменять, если крутит в обратную сторону) */
 
 /* ================= Батарея (АЦП на GPIO 34) ================= */
 #define BAT_ADC_ENABLED         0
@@ -95,10 +127,12 @@ static const char *TAG = "motor_controller";
 #define NVS_KEY_LEVEL           "level"
 
 typedef struct {
-    int32_t operation_id;
+    char op_id_raw[32];
     int32_t target_level;
     bool is_up_cmd;
 } motor_cmd_t;
+
+static char s_inflight_op_id[32] = "";
 
 static QueueHandle_t s_cmd_queue = NULL;
 static SemaphoreHandle_t s_move_done_sem = NULL;
@@ -455,14 +489,41 @@ static void move_to_level(int32_t target_level)
     save_level_to_nvs(target_level);
 }
 
-static void publish_feedback(int32_t operation_id, const char *state_str)
+static bool extract_operation_id_raw(const char *json, char *out, size_t out_sz)
+{
+    const char *p = json;
+    while ((p = strstr(p, "\"operation_id\"")) != NULL) {
+        p += strlen("\"operation_id\"");
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != ':') continue;
+        p++;
+        while (*p && isspace((unsigned char)*p)) p++;
+
+        size_t idx = 0;
+        if (*p == '-') {
+            if (idx + 1 >= out_sz) return false;
+            out[idx++] = *p++;
+        }
+        size_t digits = 0;
+        while (*p && isdigit((unsigned char)*p)) {
+            if (idx + 1 >= out_sz) return false;
+            out[idx++] = *p++;
+            digits++;
+        }
+        out[idx] = '\0';
+        return (digits > 0);
+    }
+    return false;
+}
+
+static void publish_feedback(const char *op_id_raw, const char *state_str)
 {
     if (!mqtt_manager_is_connected()) return;
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return;
 
-    cJSON_AddNumberToObject(root, "operation_id", operation_id);
+    cJSON_AddRawToObject(root, "operation_id", op_id_raw);
     cJSON_AddStringToObject(root, "state", state_str);
 
     char *payload = cJSON_PrintUnformatted(root);
@@ -582,8 +643,8 @@ static void on_mqtt_message(const char *topic,
     buf[data_len] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
-    free(buf);
     if (!root) {
+        free(buf);
         ESP_LOGE(TAG, "Invalid JSON on topic %s", topic);
         return;
     }
@@ -592,16 +653,21 @@ static void on_mqtt_message(const char *topic,
     cJSON *lvl_item = cJSON_GetObjectItemCaseSensitive(root, "level");
 
     if (!cJSON_IsNumber(op_item)) {
-        ESP_LOGE(TAG, "Missing operation_id in payload");
+        free(buf);
         cJSON_Delete(root);
+        ESP_LOGE(TAG, "Missing operation_id in payload");
         return;
     }
 
     motor_cmd_t cmd = {
-        .operation_id = op_item->valueint,
         .target_level = is_up ? 100 : 0,
         .is_up_cmd = is_up,
     };
+
+    if (!extract_operation_id_raw(buf, cmd.op_id_raw, sizeof(cmd.op_id_raw))) {
+        snprintf(cmd.op_id_raw, sizeof(cmd.op_id_raw), "%.0f", op_item->valuedouble);
+    }
+    free(buf);
 
     if (cJSON_IsNumber(lvl_item)) {
         int lvl = lvl_item->valueint;
@@ -612,9 +678,17 @@ static void on_mqtt_message(const char *topic,
 
     cJSON_Delete(root);
 
+    /* Не дублируем ту же команду, если сервер повторяет её каждые 2 сек во время движения */
+    if (strcmp(cmd.op_id_raw, s_inflight_op_id) == 0) {
+        ESP_LOGW(TAG, "Ignoring duplicate operation_id=%s", cmd.op_id_raw);
+        return;
+    }
+
     if (xQueueSend(s_cmd_queue, &cmd, 0) != pdPASS) {
-        ESP_LOGW(TAG, "Command queue full, dropping operation_id=%ld",
-                 (long)cmd.operation_id);
+        ESP_LOGW(TAG, "Command queue full, dropping operation_id=%s", cmd.op_id_raw);
+    } else {
+        strncpy(s_inflight_op_id, cmd.op_id_raw, sizeof(s_inflight_op_id) - 1);
+        s_inflight_op_id[sizeof(s_inflight_op_id) - 1] = '\0';
     }
 }
 
@@ -626,14 +700,18 @@ static void motor_task(void *arg)
     while (1) {
         if (xQueueReceive(s_cmd_queue, &cmd, portMAX_DELAY) == pdPASS) {
             if (!s_control_ready || !bits_is_set()) {
-                ESP_LOGW(TAG, "Device disabled via button, ignoring operation_id=%ld",
-                         (long)cmd.operation_id);
+                ESP_LOGW(TAG, "Device disabled via button, ignoring operation_id=%s",
+                         cmd.op_id_raw);
+                s_inflight_op_id[0] = '\0';
                 continue;
             }
             move_to_level(cmd.target_level);
             const char *fb_state = cmd.is_up_cmd ? "up" : "down";
-            publish_feedback(cmd.operation_id, fb_state);
+            publish_feedback(cmd.op_id_raw, fb_state);
             publish_motor_info();
+            if (strcmp(s_inflight_op_id, cmd.op_id_raw) == 0) {
+                s_inflight_op_id[0] = '\0';
+            }
         }
     }
 }
@@ -659,6 +737,7 @@ static void button_task(void *arg)
             publish_disconnect,
             publish_connect
         );
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
