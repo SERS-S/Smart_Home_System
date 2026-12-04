@@ -30,6 +30,7 @@ typedef struct {
 
 static mqtt_sub_entry_t s_subs[MQTT_MAX_SUBS];
 static mqtt_message_cb_t s_msg_cb = NULL;
+static void (*s_info_request_cb)(void) = NULL;
 static void (*s_connection_cb)(bool) = NULL;
 static const char *s_will_topic = NULL;
 static const char *s_will_payload = NULL;
@@ -101,6 +102,7 @@ static void handle_mqtt_data(esp_mqtt_event_handle_t event)
 
         s_rx_buf[total] = '\0';
 
+        if (!event->retain && strcmp(s_rx_topic, MQTT_TOPIC_INFO_BROADCAST) == 0 && s_info_request_cb != NULL) s_info_request_cb();
         if (s_msg_cb != NULL) {
             s_msg_cb(s_rx_topic, s_rx_buf, (size_t)total, event->retain);
         }
@@ -222,6 +224,12 @@ bool mqtt_manager_is_connected(void)
 
     EventBits_t bits = xEventGroupGetBits(mqtt_event_group);
     return (bits & MQTT_CONNECTED_BIT) != 0;
+}
+
+void mqtt_manager_set_info_request_callback(void (*callback)(void))
+{
+    s_info_request_cb = callback;
+    mqtt_manager_subscribe(MQTT_TOPIC_INFO_BROADCAST, 1);
 }
 
 void mqtt_manager_set_message_callback(mqtt_message_cb_t cb)

@@ -641,6 +641,12 @@ static void motor_task(void *arg)
     }
 }
 
+static TaskHandle_t s_info_task_handle;
+static void on_info_request(void)
+{
+    if (s_info_task_handle != NULL) xTaskNotifyGive(s_info_task_handle);
+}
+
 static void info_task(void *arg)
 {
     (void)arg;
@@ -649,7 +655,8 @@ static void info_task(void *arg)
         wait_bits();
         TickType_t period_start = xTaskGetTickCount();
         publish_motor_info();
-        vTaskDelayUntil(&period_start, pdMS_TO_TICKS(INFO_PERIOD_MS));
+        (void)period_start;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(INFO_PERIOD_MS));
     }
 }
 
@@ -705,6 +712,7 @@ void app_main(void)
     mqtt_manager_set_message_callback(on_mqtt_message);
     mqtt_manager_set_connection_callback(on_mqtt_connection);
 
+    mqtt_manager_set_info_request_callback(on_info_request);
     ESP_ERROR_CHECK(mqtt_manager_init());
     mqtt_manager_wait_connected();
 
@@ -717,5 +725,5 @@ void app_main(void)
 
     xTaskCreate(motor_task, "motor_task", 4096, NULL, 6, NULL);
     xTaskCreate(button_task, "button_task", 4096, NULL, 5, NULL);
-    xTaskCreate(info_task, "info_task", 4096, NULL, 5, NULL);
+    xTaskCreate(info_task, "info_task", 4096, NULL, 5, &s_info_task_handle);
 }

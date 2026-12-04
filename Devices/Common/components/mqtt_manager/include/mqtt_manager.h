@@ -13,6 +13,9 @@ typedef void (*mqtt_message_cb_t)(
     bool retained
 );
 
+#define MQTT_TOPIC_INFO_BROADCAST "devces/home/broadcast/info"
+void mqtt_manager_set_info_request_callback(void (*callback)(void));
+
 esp_err_t mqtt_manager_init(void);
 void mqtt_manager_wait_connected(void);
 

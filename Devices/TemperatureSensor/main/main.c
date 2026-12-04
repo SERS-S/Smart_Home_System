@@ -224,6 +224,12 @@ static void telemetry_task(void *arg)
 }
 
 
+static TaskHandle_t s_info_task_handle;
+static void on_info_request(void)
+{
+    if (s_info_task_handle != NULL) xTaskNotifyGive(s_info_task_handle);
+}
+
 static void info_task(void *args)
 {
     (void)args;
@@ -239,9 +245,8 @@ static void info_task(void *args)
             true
         );
 
-        vTaskDelayUntil(
-            &period_start, pdMS_TO_TICKS(INFO_PERIOD_MS)
-        );
+        (void)period_start;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(INFO_PERIOD_MS));
     }
 }
 
@@ -311,6 +316,7 @@ void app_main(void)
 
     wifi_manager_wait_connected();
 
+    mqtt_manager_set_info_request_callback(on_info_request);
     ESP_ERROR_CHECK(mqtt_manager_init());
 
     mqtt_manager_wait_connected();
@@ -355,7 +361,7 @@ void app_main(void)
             4096,
             NULL,
             5,
-            NULL
+            &s_info_task_handle
         ) != pdPASS) {
 
         ESP_LOGE(

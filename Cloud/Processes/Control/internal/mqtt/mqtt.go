@@ -125,6 +125,12 @@ func (t *Transport) Run(parent context.Context, onConnection func(bool)) error {
 			onConnection(true)
 		}
 		t.logger.Info("MQTT connected and subscribed")
+		token = client.Publish("devces/home/broadcast/info", 1, false, []byte{})
+		if err := wait(ctx, token, t.cfg.PublishTimeout); err != nil {
+			if ctx.Err() == nil {
+				fail(fmt.Errorf("MQTT info broadcast: %w", err))
+			}
+		}
 	})
 	options.SetConnectionLostHandler(func(_ paho.Client, err error) {
 		setOnline(false)
