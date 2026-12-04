@@ -1,4 +1,5 @@
 #include "db_func.hpp"
+#include "journal_socket.hpp"
 
 #include <mosquitto/libmosquitto.h>
 #include <mosquitto/libcommon.h>
@@ -240,12 +241,11 @@ int main()
         );
         std::cout << "Telemetry MQTT started in background" << std::endl;
 
+        telemetry::JournalSocket journal_socket;
         while (!stop_requested) 
         {
             mqtt.rethrow_if_failed();
-            // TODO: работа с pipe (или mkfifo или UNIX socket) в основном потоке
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            journal_socket.serve(databases.at(2).get(), databases.at(0).get());
         }
         mqtt.rethrow_if_failed();
 

@@ -8,12 +8,13 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
 	"smart-home/control/internal/device"
 	"smart-home/control/internal/hab"
-	"smart-home/control/internal/journal"
+
 	"smart-home/control/internal/light"
 	"smart-home/control/internal/motor"
 	"smart-home/control/internal/temperature"
@@ -25,6 +26,12 @@ type Commands struct {
 	StartVoice, StopVoice, MotorUp, MotorDown Command
 	MotorUpTo, MotorDownTo                    LevelCommand
 }
+type JournalEntry struct {
+	ID        string    `json:"id"`
+	Text      string    `json:"text"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
 type State struct {
 	Revision      uint64            `json:"revision"`
 	MQTTConnected bool              `json:"mqtt_connected"`
@@ -32,7 +39,7 @@ type State struct {
 	Temperature   temperature.State `json:"temperature"`
 	Motor         motor.State       `json:"motor"`
 	Hab           hab.State         `json:"hab"`
-	Journal       []journal.Entry   `json:"journal"`
+	Journal       []JournalEntry    `json:"journal"`
 }
 
 type WebServer struct {
@@ -105,10 +112,13 @@ func (s *WebServer) SetMQTTConnected(online bool) {
 	s.notifyLocked()
 }
 
-func (s *WebServer) OnJournalChanged(entries []journal.Entry) {
+func (s *WebServer) OnJournalChanged(entries []JournalEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Journal = append([]journal.Entry{}, entries...)
+	if reflect.DeepEqual(s.state.Journal, entries) {
+		return
+	}
+	s.state.Journal = append([]JournalEntry{}, entries...)
 	s.notifyLocked()
 }
 
@@ -118,7 +128,7 @@ func (s *WebServer) Snapshot() State {
 	snapshot := s.state
 	snapshot.Light, snapshot.Temperature = snapshot.Light.Copy(), snapshot.Temperature.Copy()
 	snapshot.Motor, snapshot.Hab = snapshot.Motor.Copy(), snapshot.Hab.Copy()
-	snapshot.Journal = append([]journal.Entry{}, snapshot.Journal...)
+	snapshot.Journal = append([]JournalEntry{}, snapshot.Journal...)
 	return snapshot
 }
 

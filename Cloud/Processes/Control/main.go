@@ -39,7 +39,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	}
 	web := webserver.New(static, c.HTTPTimeout)
 	transport := mqtt.New(c, logger)
-	journalWorker := journal.New(c, transport, web.OnJournalChanged, logger)
+	journalWorker := journal.New(c, transport, nil, logger)
 	lightDevice := light.New(c, web.OnLightChanged, logger)
 	temperatureDevice := temperature.New(c, web.OnTemperatureChanged, logger)
 	motorDevice := motor.New(c, transport, func(state motor.State, fields []string) {
@@ -54,12 +54,10 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 	voiceWorker := voice.New(c.QueueSize, assistantClient.Forward, logger)
 	web.SetCommands(webserver.Commands{StartVoice: habDevice.StartVoice, StopVoice: habDevice.StopVoice,
 		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo})
-	for _, suffix := range []string{"/data", "/info", "/signal"} {
+	for _, suffix := range []string{"/info", "/signal"} {
 		transport.Route(c.Topics.Light+suffix, lightDevice)
 		transport.Route(c.Topics.Temperature+suffix, temperatureDevice)
 	}
-	transport.Route(c.Topics.Light+"/data", mqtt.Receivers{lightDevice, habDevice})
-	transport.Route(c.Topics.Temperature+"/data", mqtt.Receivers{temperatureDevice, habDevice})
 	for _, suffix := range []string{"/info", "/signal", "/command/feedback", "/command/up", "/command/down"} {
 		transport.Route(c.Topics.Motor+suffix, motorDevice)
 	}
@@ -73,6 +71,8 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 		workers.Add(1)
 		go func() { defer workers.Done(); work(ctx) }()
 	}
+	start(func(ctx context.Context) { pollJournal(ctx, web, logger) })
+	start(func(ctx context.Context) { pollMeasurements(ctx, c, lightDevice, temperatureDevice, habDevice, logger) })
 	for _, work := range []func(context.Context){lightDevice.Run, temperatureDevice.Run, motorDevice.Run, habDevice.Run, voiceWorker.Run, journalWorker.Run} {
 		start(work)
 	}

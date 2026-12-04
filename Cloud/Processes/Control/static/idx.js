@@ -199,10 +199,6 @@ function bootstrap() {
       const text = document.createElement('span');
       text.className = 'event-text';
       text.append(document.createTextNode(entry.text));
-      const delivery = document.createElement('small');
-      delivery.className = 'event-delivery';
-      delivery.textContent = entry.delivery === 'sent' ? 'Отправлено брокеру' : entry.error ? 'Ожидает повторной отправки' : 'В очереди';
-      text.append(delivery);
       row.append(when, bullet, text);
       list.append(row);
     }

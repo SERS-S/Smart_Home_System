@@ -31,7 +31,7 @@ type Topics struct {
 func (t Topics) Subscriptions() []string {
 	var result []string
 	for _, prefix := range []string{t.Light, t.Temperature} {
-		for _, suffix := range []string{"/data", "/info", "/signal"} {
+		for _, suffix := range []string{"/info", "/signal"} {
 			result = append(result, prefix+suffix)
 		}
 	}
