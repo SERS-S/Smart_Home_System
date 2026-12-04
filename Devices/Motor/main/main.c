@@ -104,6 +104,51 @@ typedef struct {
 static QueueHandle_t s_cmd_queue = NULL;
 static SemaphoreHandle_t s_move_done_sem = NULL;
 static SemaphoreHandle_t s_state_mutex = NULL;
+static SemaphoreHandle_t s_operation_mutex = NULL;
+#define MOTOR_OPERATION_HISTORY 32
+typedef struct {
+    uint64_t id;
+    int32_t target_level;
+    bool is_up_cmd;
+    bool pending;
+} motor_operation_t;
+static motor_operation_t s_operations[MOTOR_OPERATION_HISTORY];
+static size_t s_operation_cursor;
+
+// MQTT retries must not enqueue the same physical movement more than once.
+static int remember_operation(const motor_cmd_t *cmd)
+{
+    xSemaphoreTake(s_operation_mutex, portMAX_DELAY);
+    int result = -1;
+    for (size_t i = 0; i < MOTOR_OPERATION_HISTORY; ++i) {
+        if (s_operations[i].id == cmd->operation_id) {
+            result = s_operations[i].target_level == cmd->target_level &&
+                     s_operations[i].is_up_cmd == cmd->is_up_cmd ? 0 : -2;
+            goto done;
+        }
+    }
+    for (size_t i = 0; i < MOTOR_OPERATION_HISTORY; ++i) {
+        size_t slot = (s_operation_cursor + i) % MOTOR_OPERATION_HISTORY;
+        if (!s_operations[slot].pending) {
+            s_operations[slot] = (motor_operation_t){cmd->operation_id, cmd->target_level, cmd->is_up_cmd, true};
+            s_operation_cursor = (slot + 1) % MOTOR_OPERATION_HISTORY;
+            result = 1;
+            break;
+        }
+    }
+done:
+    xSemaphoreGive(s_operation_mutex);
+    return result;
+}
+
+static void finish_operation(uint64_t id)
+{
+    xSemaphoreTake(s_operation_mutex, portMAX_DELAY);
+    for (size_t i = 0; i < MOTOR_OPERATION_HISTORY; ++i) {
+        if (s_operations[i].id == id) { s_operations[i].pending = false; break; }
+    }
+    xSemaphoreGive(s_operation_mutex);
+}
 static esp_timer_handle_t s_step_timer = NULL;
 
 static volatile int32_t s_current_steps = 0;
@@ -458,8 +503,6 @@ static void move_to_level(int32_t target_level)
 
 static void publish_feedback(uint64_t operation_id, bool completed)
 {
-    if (!mqtt_manager_is_connected()) return;
-
     cJSON *root = cJSON_CreateObject();
     if (!root) return;
 
@@ -468,7 +511,7 @@ static void publish_feedback(uint64_t operation_id, bool completed)
 
     char *payload = cJSON_PrintUnformatted(root);
     if (payload) {
-        int msg_id = mqtt_manager_publish(MQTT_TOPIC_FEEDBACK, payload, 1, 0);
+        int msg_id = mqtt_manager_enqueue(MQTT_TOPIC_FEEDBACK, payload);
         if (msg_id >= 0) {
             ESP_LOGI(TAG, "Feedback -> %s: %s", MQTT_TOPIC_FEEDBACK, payload);
         } else {
@@ -616,8 +659,14 @@ static void on_mqtt_message(const char *topic,
 
     cJSON_Delete(root);
 
+    int known = remember_operation(&cmd);
+    if (known != 1) {
+        if (known < 0) ESP_LOGW(TAG, "Cannot accept operation_id=%" PRIu64 " (reason=%d)", cmd.operation_id, known);
+        return;
+    }
     if (xQueueSend(s_cmd_queue, &cmd, 0) != pdPASS) {
         ESP_LOGW(TAG, "Command queue full, dropping operation_id=%" PRIu64, cmd.operation_id);
+        finish_operation(cmd.operation_id);
         publish_feedback(cmd.operation_id, false);
     }
 }
@@ -631,10 +680,12 @@ static void motor_task(void *arg)
         if (xQueueReceive(s_cmd_queue, &cmd, portMAX_DELAY) == pdPASS) {
             if (!s_control_ready || !bits_is_set()) {
                 ESP_LOGW(TAG, "Device disabled via button, ignoring operation_id=%" PRIu64, cmd.operation_id);
+                finish_operation(cmd.operation_id);
                 publish_feedback(cmd.operation_id, false);
                 continue;
             }
             move_to_level(cmd.target_level);
+            finish_operation(cmd.operation_id);
             publish_feedback(cmd.operation_id, true);
             publish_motor_info();
         }
@@ -688,7 +739,8 @@ void app_main(void)
     s_cmd_queue = xQueueCreate(8, sizeof(motor_cmd_t));
     s_move_done_sem = xSemaphoreCreateBinary();
     s_state_mutex = xSemaphoreCreateMutex();
-    configASSERT(s_cmd_queue && s_move_done_sem && s_state_mutex);
+    s_operation_mutex = xSemaphoreCreateMutex();
+    configASSERT(s_cmd_queue && s_move_done_sem && s_state_mutex && s_operation_mutex);
 
     const esp_timer_create_args_t timer_args = {
         .callback = &step_timer_cb,

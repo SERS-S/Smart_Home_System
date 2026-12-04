@@ -112,6 +112,9 @@ func (d *Device) request(ctx context.Context, request *device.Request) (device.R
 	if !d.tracker.Ready() {
 		return device.Result{}, device.ErrUnavailable
 	}
+	if operation := d.tracker.Snapshot(); operation != nil && operation.Status == "pending" {
+		return device.Result{}, device.ErrUnavailable
+	}
 	level := 0
 	if request.Action == "up" {
 		level = 100

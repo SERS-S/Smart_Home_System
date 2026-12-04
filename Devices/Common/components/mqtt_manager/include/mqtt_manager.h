@@ -41,4 +41,7 @@ int mqtt_manager_publish(
 
 bool mqtt_manager_is_connected(void);
 
+// Queue a QoS 1 message for delivery, including during a broker outage.
+int mqtt_manager_enqueue(const char *topic, const char *data);
+
 #endif

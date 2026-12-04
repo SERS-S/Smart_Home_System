@@ -335,19 +335,6 @@ cloud_deploy() {
             fi
         done
 
-        local libraries=()
-        local library
-        for library in "$build_dir/lib/"*.so "$build_dir/lib/"*.so.*; do
-            if [[ -f "$library" ]]; then
-                binary_type="$(LC_ALL=C file -Lb "$library")"
-                if [[ "$binary_type" != 'ELF 64-bit LSB'* || "$binary_type" != *x86-64* ]]; then
-                    printf ' !> Linux deployment requires x86_64 ELF libraries: %s\n' "$library" >&2
-                    exit 1
-                fi
-                libraries+=("$library")
-            fi
-        done
-
         if [[ -z "${SPEECHKIT_API_KEY:-}" || "$SPEECHKIT_API_KEY" == *$'\n'* || "${SPEECHKIT_FOLDER_ID:-}" == *$'\n'* ]]; then
             printf ' !> Set SPEECHKIT_API_KEY in Cloud/.env.\n' >&2
             exit 1
@@ -382,7 +369,7 @@ cloud_deploy() {
                     exit 1
                 fi
             done
-            install -d /etc/mosquitto /usr/local/bin /usr/local/lib/smart-home/ai-assistant /usr/local/share/smart-home/models
+            install -d /etc/mosquitto /usr/local/bin /usr/local/lib/smart-home/ai-assistant
 EOF
 
         # Install credentials through stdin; never embed them in the binary.
@@ -420,10 +407,6 @@ EOF
             tar -xzf /usr/local/lib/smart-home/ai-assistant-linux.tar.gz -C "$ai_dir"
             rm /usr/local/lib/smart-home/ai-assistant-linux.tar.gz
 EOF
-
-        if ((${#libraries[@]})); then
-            run_step 'Загрузка динамических библиотек' scp -S "$SCRIPT_DIR/scripts/sshpass_ssh.sh" -P "$REMOTE_PORT" "${libraries[@]}" "$REMOTE_USER@$REMOTE_HOST:/usr/local/lib/smart-home/"
-        fi
 
          printf "\n"
 

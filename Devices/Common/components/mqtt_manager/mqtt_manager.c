@@ -325,3 +325,9 @@ int mqtt_manager_publish(
         retain
     );
 }
+
+int mqtt_manager_enqueue(const char *topic, const char *data)
+{
+    if (mqtt_client == NULL || topic == NULL || data == NULL) return -1;
+    return esp_mqtt_client_enqueue(mqtt_client, topic, data, 0, 1, false, true);
+}
