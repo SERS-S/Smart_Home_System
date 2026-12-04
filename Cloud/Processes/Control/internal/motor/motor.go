@@ -211,21 +211,23 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 		}
 	case d.cfg.Topics.Motor + "/command/feedback":
 		var feedback struct {
-			ID    uint64 `json:"operation_id"`
-			State string `json:"state"`
+			ID        uint64 `json:"operation_id"`
+			Completed *bool  `json:"completed"`
 		}
 		if err := command.DecodeFeedback(m.Payload, &feedback); err != nil {
 			return err
 		}
-		if feedback.ID == 0 || (feedback.State != "up" && feedback.State != "down") {
+		if feedback.ID == 0 || feedback.ID > (1<<53)-1 || feedback.Completed == nil {
 			return fmt.Errorf("invalid motor feedback")
 		}
 		d.state.Touch()
 		if d.tracker.Matches(feedback.ID) {
-			d.state.State = feedback.State
-			if d.tracker.Snapshot().Action == feedback.State {
+			if *feedback.Completed {
+				d.state.State = d.tracker.Snapshot().Action
 				d.tracker.Confirm(feedback.ID)
 				d.state.Level = device.Clone(d.state.TargetLevel)
+			} else {
+				d.tracker.Reject(feedback.ID, "motor failed to complete command")
 			}
 		}
 	default:

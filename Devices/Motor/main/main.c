@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include <stdint.h>
+#include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
@@ -94,7 +96,7 @@ static const char *TAG = "motor_controller";
 #define NVS_KEY_LEVEL           "level"
 
 typedef struct {
-    int32_t operation_id;
+    uint64_t operation_id;
     int32_t target_level;
     bool is_up_cmd;
 } motor_cmd_t;
@@ -454,7 +456,7 @@ static void move_to_level(int32_t target_level)
     save_level_to_nvs(target_level);
 }
 
-static void publish_feedback(int32_t operation_id, const char *state_str)
+static void publish_feedback(uint64_t operation_id, bool completed)
 {
     if (!mqtt_manager_is_connected()) return;
 
@@ -462,7 +464,7 @@ static void publish_feedback(int32_t operation_id, const char *state_str)
     if (!root) return;
 
     cJSON_AddNumberToObject(root, "operation_id", operation_id);
-    cJSON_AddStringToObject(root, "state", state_str);
+    cJSON_AddBoolToObject(root, "completed", completed);
 
     char *payload = cJSON_PrintUnformatted(root);
     if (payload) {
@@ -591,14 +593,16 @@ static void on_mqtt_message(const char *topic,
     cJSON *op_item = cJSON_GetObjectItemCaseSensitive(root, "operation_id");
     cJSON *lvl_item = cJSON_GetObjectItemCaseSensitive(root, "level");
 
-    if (!cJSON_IsNumber(op_item)) {
-        ESP_LOGE(TAG, "Missing operation_id in payload");
+    if (!cJSON_IsNumber(op_item) || op_item->valuedouble < 1 ||
+        op_item->valuedouble > 9007199254740991.0 ||
+        floor(op_item->valuedouble) != op_item->valuedouble) {
+        ESP_LOGE(TAG, "Invalid operation_id in payload");
         cJSON_Delete(root);
         return;
     }
 
     motor_cmd_t cmd = {
-        .operation_id = op_item->valueint,
+        .operation_id = (uint64_t)op_item->valuedouble,
         .target_level = is_up ? 100 : 0,
         .is_up_cmd = is_up,
     };
@@ -613,8 +617,8 @@ static void on_mqtt_message(const char *topic,
     cJSON_Delete(root);
 
     if (xQueueSend(s_cmd_queue, &cmd, 0) != pdPASS) {
-        ESP_LOGW(TAG, "Command queue full, dropping operation_id=%ld",
-                 (long)cmd.operation_id);
+        ESP_LOGW(TAG, "Command queue full, dropping operation_id=%" PRIu64, cmd.operation_id);
+        publish_feedback(cmd.operation_id, false);
     }
 }
 
@@ -626,13 +630,12 @@ static void motor_task(void *arg)
     while (1) {
         if (xQueueReceive(s_cmd_queue, &cmd, portMAX_DELAY) == pdPASS) {
             if (!s_control_ready || !bits_is_set()) {
-                ESP_LOGW(TAG, "Device disabled via button, ignoring operation_id=%ld",
-                         (long)cmd.operation_id);
+                ESP_LOGW(TAG, "Device disabled via button, ignoring operation_id=%" PRIu64, cmd.operation_id);
+                publish_feedback(cmd.operation_id, false);
                 continue;
             }
             move_to_level(cmd.target_level);
-            const char *fb_state = cmd.is_up_cmd ? "up" : "down";
-            publish_feedback(cmd.operation_id, fb_state);
+            publish_feedback(cmd.operation_id, true);
             publish_motor_info();
         }
     }
