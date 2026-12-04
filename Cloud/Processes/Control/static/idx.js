@@ -114,11 +114,13 @@ function bootstrap() {
   }
 
   function renderSensor(key, sensor, value, points) {
+    const online = isOnline(sensor);
     number(key + '-value', value, key === 'temp' ? 1 : 0);
     renderDeviceStatus(key, sensor);
     $(key + '-battery').textContent = 'Заряд: ' + formatValue(sensor?.battery) + (sensor?.battery == null ? '' : '%');
     $(key + '-voltage').textContent = 'Напряжение: ' + formatValue(sensor?.battery_mv, 1) + (sensor?.battery_mv == null ? '' : ' мВ');
-    $(key + '-chart').closest('.reading-card').classList.toggle('stale', !isOnline(sensor));
+    $(key + '-chart').closest('.reading-card').classList.toggle('stale', !online);
+    $(key + '-chart').closest('.chart').hidden = !online;
     drawChart(key, points);
   }
 
