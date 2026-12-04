@@ -74,35 +74,56 @@ const InfoTimeout = 2 * time.Minute
 // InfoWatchdog belongs to one device's Run goroutine. Only a fresh, valid
 // info packet renews its deadline; other traffic does not prove liveness.
 type InfoWatchdog struct {
-	timer   *time.Timer
-	expired bool
+	timer           *time.Timer
+	expired         bool
+	signalConnected bool
 }
 
 func (w *InfoWatchdog) Start()                  { w.timer = time.NewTimer(InfoTimeout) }
 func (w *InfoWatchdog) Stop()                   { w.timer.Stop() }
 func (w *InfoWatchdog) Timer() <-chan time.Time { return w.timer.C }
 
-func (w *InfoWatchdog) Refresh(c *Common, i Info) {
+// Refresh returns whether a connect signal received during timeout can now
+// be acted upon (HAB uses it to start voice on reconnect).
+func (w *InfoWatchdog) Refresh(c *Common, i Info) bool {
+	pending := w.expired && w.signalConnected
 	w.timer.Reset(InfoTimeout)
 	w.expired = false
 	c.ApplyInfo(i)
 	c.Connected, c.ConnectionKnown = true, true
+	return pending
 }
 
 func (w *InfoWatchdog) Expire(c *Common) {
 	w.expired = true
+	w.signalConnected = false
 	c.Connected, c.ConnectionKnown = false, true
+}
+
+// Broker loss invalidates the remembered signal, not the heartbeat deadline.
+// Preserve a known disconnected status even when the broker goes offline.
+func (w *InfoWatchdog) BrokerLost(c *Common) {
+	w.signalConnected = false
+	if c.Connected {
+		c.Connected, c.ConnectionKnown = false, false
+	}
 }
 
 // A connection signal is useful for immediate transitions, but cannot
 // resurrect a timed-out device without a fresh info packet.
 func (w *InfoWatchdog) Signal(c *Common, payload []byte) (bool, error) {
-	connected, err := c.Signal(payload)
-	if err == nil && w.expired {
+	if _, err := c.Signal(payload); err != nil {
+		return false, err
+	}
+	// Info may arrive before the corresponding connect signal. Track signal
+	// transitions separately so that the first connect still starts HAB voice.
+	newConnection := c.Connected && !w.signalConnected
+	w.signalConnected = c.Connected
+	if w.expired {
 		c.Connected, c.ConnectionKnown = false, true
 		return false, nil
 	}
-	return connected, err
+	return newConnection, nil
 }
 
 type Info struct {

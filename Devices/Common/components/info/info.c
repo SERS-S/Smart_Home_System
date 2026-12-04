@@ -1,4 +1,4 @@
-#include <stdbool.h>
+#include "info.h"
 
 #include "esp_log.h"
 #include "esp_err.h"
@@ -54,12 +54,13 @@ void voltage_init(void)
 void publish_info(
     char *device_id,
     char *version,
-    char *topic
+    char *topic,
+    bool read_voltage
 )
 {
     int raw = 0;
     bool measured = false;
-    if (adc_handle != NULL) {
+    if (read_voltage && adc_handle != NULL) {
         esp_err_t err = adc_oneshot_read(adc_handle, VOLTAGE_ADC_CHANNEL, &raw);
         measured = err == ESP_OK;
         if (!measured) {

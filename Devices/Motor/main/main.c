@@ -30,6 +30,7 @@
 #include "button.h"
 #include "control.h"
 #include "time_sync.h"
+#include "info.h"
 
 static const char *TAG = "motor_controller";
 
@@ -42,8 +43,6 @@ static const char *TAG = "motor_controller";
 #define MQTT_TOPIC_FEEDBACK     "motor/home/command/feedback"
 #define MQTT_TOPIC_INFO         "motor/home/info"
 #define MQTT_TOPIC_SIGNAL       "motor/home/signal"
-
-#define INFO_PERIOD_MS          60000
 
 /* ================= Распиновка ESP32 <-> TMC2209 ================= */
 #define LED_BUILTIN             GPIO_NUM_2
@@ -480,7 +479,7 @@ static void publish_feedback(int32_t operation_id, const char *state_str)
 
 static void publish_motor_info(void)
 {
-    if (!mqtt_manager_is_connected()) return;
+    if (!mqtt_manager_is_connected() || !bits_is_set()) return;
 
     int32_t level_copy = 0;
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
@@ -495,6 +494,7 @@ static void publish_motor_info(void)
 
     cJSON_AddStringToObject(root, "device_id", DEVICE_ID);
     cJSON_AddStringToObject(root, "state", get_state_string(level_copy));
+    cJSON_AddNumberToObject(root, "level", level_copy);
     cJSON_AddNumberToObject(root, "battery_mv", bat_mv);
     cJSON_AddNumberToObject(root, "battery", bat_pct);
     cJSON_AddNumberToObject(root, "firmware_version", FIRMWARE_VERSION);
@@ -644,8 +644,9 @@ static void info_task(void *arg)
 
     while (1) {
         wait_bits();
+        TickType_t period_start = xTaskGetTickCount();
         publish_motor_info();
-        vTaskDelay(pdMS_TO_TICKS(INFO_PERIOD_MS));
+        vTaskDelayUntil(&period_start, pdMS_TO_TICKS(INFO_PERIOD_MS));
     }
 }
 

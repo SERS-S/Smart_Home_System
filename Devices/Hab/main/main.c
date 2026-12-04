@@ -70,7 +70,6 @@
 #define DEVICE_ID                "hab_01"
 #define VERSION                  "0.1"
 
-
 #define ESP_DISCONNECT           0x2001
 
 #define LED_BUILTIN              2
@@ -390,19 +389,18 @@ static void info_task(void *args)
 
     while (1) {
         wait_bits();
+        TickType_t period_start = xTaskGetTickCount();
 
-        if (adc_mutex != NULL && xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
-            if (s_hub_online) {
-                publish_info(
-                    DEVICE_ID,
-                    VERSION,
-                    MQTT_TOPIC_INFO
-                );
-            }
+        bool adc_locked = adc_mutex != NULL && xSemaphoreTake(adc_mutex, pdMS_TO_TICKS(1000)) == pdTRUE;
+        if (s_hub_online) {
+            // Heartbeat must not depend on microphone/ADC availability.
+            publish_info(DEVICE_ID, VERSION, MQTT_TOPIC_INFO, adc_locked && !s_mic_enabled);
+        }
+        if (adc_locked) {
             xSemaphoreGive(adc_mutex);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(INFO_PERIOD_MS));
+        vTaskDelayUntil(&period_start, pdMS_TO_TICKS(INFO_PERIOD_MS));
     }
 }
 

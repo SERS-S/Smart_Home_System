@@ -94,7 +94,7 @@ func (d *Device) Run(ctx context.Context) {
 					d.flushData(ctx)
 				} else {
 					d.tracker.Cancel()
-					d.state.Connected, d.state.ConnectionKnown = false, false
+					d.watchdog.BrokerLost(&d.state.Common)
 					d.state.Recording, d.state.RequestedRecording = nil, nil
 				}
 			}
@@ -183,7 +183,10 @@ func (d *Device) apply(ctx context.Context, m device.Message) error {
 		if err != nil {
 			return err
 		}
-		d.watchdog.Refresh(&d.state.Common, info)
+		if d.watchdog.Refresh(&d.state.Common, info) {
+			_, err := d.start(ctx)
+			return err
+		}
 	case d.cfg.Topics.Hab + "/signal":
 		connected, err := d.watchdog.Signal(&d.state.Common, m.Payload)
 		if err != nil {

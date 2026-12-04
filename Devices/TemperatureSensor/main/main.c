@@ -230,15 +230,17 @@ static void info_task(void *args)
 
     while (1) {
         wait_bits();
+        TickType_t period_start = xTaskGetTickCount();
 
         publish_info(
             DEVICE_ID,
             VERSION,
-            MQTT_TOPIC_INFO
+            MQTT_TOPIC_INFO,
+            true
         );
 
-        vTaskDelay(
-            pdMS_TO_TICKS(INFO_PERIOD_MS)
+        vTaskDelayUntil(
+            &period_start, pdMS_TO_TICKS(INFO_PERIOD_MS)
         );
     }
 }
