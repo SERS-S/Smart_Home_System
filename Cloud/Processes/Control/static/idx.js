@@ -139,8 +139,8 @@ function bootstrap() {
     $('curtain-range').style.setProperty('--range', selection + '%');
     $('target-value').textContent = formatValue(selection) + '%';
     $('curtain-range').disabled = !enabled || level == null;
-    $('open-curtain').disabled = !enabled;
-    $('close-curtain').disabled = !enabled;
+    $('open-curtain').disabled = !enabled || level === 100;
+    $('close-curtain').disabled = !enabled || level === 0;
     $('apply-curtain').disabled = !enabled || level == null || draftLevel == null || draftLevel === level;
     const operation = operationStatus(motor?.operation);
     $('motor-operation').textContent = motor?.operation
