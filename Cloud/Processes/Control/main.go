@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"smart-home/control/internal/assistant"
+	"smart-home/control/internal/automation"
 	"smart-home/control/internal/config"
 	"smart-home/control/internal/hab"
 	"smart-home/control/internal/journal"
@@ -51,9 +52,10 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 		recordHabEvent(ctx, journalWorker, state, fields)
 	}, logger)
 	assistantClient := assistant.New(c, web.Snapshot)
+	automationController := automation.New(web.Snapshot, web.SetAutomation, motorDevice.DownTo)
 	voiceWorker := voice.New(c.QueueSize, assistantClient.Forward, logger)
 	web.SetCommands(webserver.Commands{StartVoice: habDevice.StartVoice, StopVoice: habDevice.StopVoice,
-		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo, AssistantText: assistantClient.SendText})
+		MotorUp: motorDevice.Up, MotorDown: motorDevice.Down, MotorUpTo: motorDevice.UpTo, MotorDownTo: motorDevice.DownTo, AssistantText: assistantClient.SendText, SetAutomation: automationController.Set})
 	for _, suffix := range []string{"/info", "/signal"} {
 		transport.Route(c.Topics.Light+suffix, lightDevice)
 		transport.Route(c.Topics.Temperature+suffix, temperatureDevice)
@@ -72,6 +74,7 @@ func run(ctx context.Context, c config.Config, logger *slog.Logger) error {
 		go func() { defer workers.Done(); work(ctx) }()
 	}
 	start(func(ctx context.Context) { pollJournal(ctx, web, logger) })
+	start(automationController.Run)
 	start(func(ctx context.Context) { pollMeasurements(ctx, c, lightDevice, temperatureDevice, habDevice, logger) })
 	for _, work := range []func(context.Context){lightDevice.Run, temperatureDevice.Run, motorDevice.Run, habDevice.Run, voiceWorker.Run, journalWorker.Run} {
 		start(work)

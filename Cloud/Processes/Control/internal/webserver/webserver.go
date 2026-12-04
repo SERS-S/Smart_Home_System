@@ -28,6 +28,11 @@ type Commands struct {
 	StartVoice, StopVoice, MotorUp, MotorDown Command
 	MotorUpTo, MotorDownTo                    LevelCommand
 	AssistantText                             func(context.Context, string) (string, error)
+	SetAutomation                             func(*AutomationRule)
+}
+type AutomationRule struct {
+	Lux           float64 `json:"lux"`
+	ClosedPercent int     `json:"closed_percent"`
 }
 type JournalEntry struct {
 	ID        string    `json:"id"`
@@ -43,6 +48,7 @@ type State struct {
 	Motor         motor.State       `json:"motor"`
 	Hab           hab.State         `json:"hab"`
 	Journal       []JournalEntry    `json:"journal"`
+	Automation    *AutomationRule   `json:"automation"`
 }
 
 type WebServer struct {
@@ -59,6 +65,8 @@ func New(static fs.FS, timeout time.Duration) *WebServer {
 	s.mux.HandleFunc("GET /api/state", s.getState)
 	s.mux.HandleFunc("GET /api/events", s.events)
 	s.mux.HandleFunc("POST /api/assistant", s.assistantText)
+	s.mux.HandleFunc("POST /api/automation", s.setAutomation)
+	s.mux.HandleFunc("DELETE /api/automation", s.clearAutomation)
 	s.mux.HandleFunc("POST /api/hab/voice/start", func(w http.ResponseWriter, r *http.Request) { s.command(w, r, s.commands.StartVoice) })
 	s.mux.HandleFunc("POST /api/hab/voice/stop", func(w http.ResponseWriter, r *http.Request) { s.command(w, r, s.commands.StopVoice) })
 	s.mux.HandleFunc("POST /api/motor/up", func(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +134,13 @@ func (s *WebServer) OnJournalChanged(entries []JournalEntry) {
 	s.notifyLocked()
 }
 
+func (s *WebServer) SetAutomation(rule *AutomationRule) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Automation = device.Clone(rule)
+	s.notifyLocked()
+}
+
 func (s *WebServer) Snapshot() State {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -133,7 +148,40 @@ func (s *WebServer) Snapshot() State {
 	snapshot.Light, snapshot.Temperature = snapshot.Light.Copy(), snapshot.Temperature.Copy()
 	snapshot.Motor, snapshot.Hab = snapshot.Motor.Copy(), snapshot.Hab.Copy()
 	snapshot.Journal = append([]JournalEntry{}, snapshot.Journal...)
+	snapshot.Automation = device.Clone(snapshot.Automation)
 	return snapshot
+}
+
+func (s *WebServer) setAutomation(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Lux           *float64 `json:"lux"`
+		ClosedPercent *int     `json:"closed_percent"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || body.Lux == nil || body.ClosedPercent == nil || *body.Lux < 0 || *body.ClosedPercent < 0 || *body.ClosedPercent > 100 {
+		jsonResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid automation rule"})
+		return
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		jsonResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid automation rule"})
+		return
+	}
+	if s.commands.SetAutomation == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "automation unavailable"})
+		return
+	}
+	s.commands.SetAutomation(&AutomationRule{Lux: *body.Lux, ClosedPercent: *body.ClosedPercent})
+	jsonResponse(w, http.StatusOK, s.Snapshot().Automation)
+}
+
+func (s *WebServer) clearAutomation(w http.ResponseWriter, r *http.Request) {
+	if s.commands.SetAutomation == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "automation unavailable"})
+		return
+	}
+	s.commands.SetAutomation(nil)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func jsonResponse(w http.ResponseWriter, status int, value any) {

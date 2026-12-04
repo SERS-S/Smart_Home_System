@@ -119,7 +119,16 @@
       <div class="bottom-grid">
         <section class="panel automation-card" id="automation">
           <div class="panel-head"><div><div class="overline">СЦЕНАРИИ</div><h3>Автоматизация</h3><div class="panel-sub">Дом, который заботится о вас</div></div><span class="reading-icon"><svg class="icon"><use href="#i-bolt"/></svg></span></div>
-          <div class="automation-placeholder"><span class="placeholder-mark" aria-hidden="true"><svg class="icon"><use href="#i-bolt"/></svg></span><strong>Ваши сценарии — скоро здесь</strong><p>Управление по расписанию и показаниям датчиков.<br>Пока всё под вашим контролем.</p><span class="soft-pill">В разработке</span></div>
+          <form id="automation-form" class="automation-form">
+            <p>При освещённости не ниже указанной шторы опустятся до выбранного уровня закрытия.</p>
+            <div class="automation-fields">
+              <label>Освещённость, лк<input id="automation-lux" type="number" min="0" step="any" required placeholder="Например, 500"></label>
+              <label>Закрытие шторы, %<input id="automation-closed" type="number" min="0" max="100" step="1" required placeholder="От 0 до 100"></label>
+            </div>
+            <div class="automation-actions"><button class="btn" type="submit">Сохранить</button><button class="btn" id="automation-clear" type="button">Отключить</button></div>
+            <p id="automation-status" role="status">Правило не настроено</p>
+            <p class="threshold-note">После перезапуска Control правило нужно настроить заново.</p>
+          </form>
         </section>
         <section class="panel events-card" id="events"><div class="panel-head"><div><div class="overline">АКТИВНОСТЬ</div><h3>Журнал событий</h3></div><button class="btn small" id="refresh-data"><svg class="icon" style="width:14px;height:14px"><use href="#i-reload"/></svg>Обновить</button></div><div class="events-list" id="events-list" aria-live="polite"><p class="empty-state">Событий пока нет</p></div></section>
       </div>

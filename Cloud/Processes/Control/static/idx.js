@@ -1,4 +1,4 @@
-// All displayed readings come from Control; no demo values or local automation.
+// Device readings and automation settings come from Control.
 export function formatValue(value, digits = 0) {
   return typeof value === 'number' && Number.isFinite(value)
     ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: digits }).format(value)
@@ -68,6 +68,7 @@ function bootstrap() {
   let lastUpdate = null;
   let draftLevel = null;
   let toastTimer;
+  let automationKey;
   const busy = new Set();
   const number = (id, value, digits = 0) => { $(id).textContent = formatValue(value, digits); };
   const clock = date => new Intl.DateTimeFormat('ru-RU', {
@@ -223,6 +224,17 @@ function bootstrap() {
     renderSensor('temp', state?.temperature, state?.temperature?.temperature, state?.hab?.list_cels ?? []);
     renderSensor('light', state?.light, state?.light?.illuminance, state?.hab?.list_lux ?? []);
     renderJournal();
+    const rule = state?.automation;
+    const key = rule ? `${rule.lux}:${rule.closed_percent}` : '';
+    if (key !== automationKey) {
+      automationKey = key;
+      $('automation-lux').value = rule ? String(rule.lux) : '';
+      $('automation-closed').value = rule ? String(rule.closed_percent) : '';
+    }
+    $('automation-status').textContent = rule
+      ? `При ${formatValue(rule.lux, 2)} лк и выше — закрыть на ${rule.closed_percent}%.`
+      : 'Правило не настроено';
+    $('automation-clear').disabled = !rule;
   }
 
   function accept(snapshot) {
@@ -265,6 +277,29 @@ function bootstrap() {
   $('open-curtain').addEventListener('click', () => {
     draftLevel = null;
     void command('/api/motor/up', { level: 100 }, 'motor');
+  });
+  $('automation-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const lux = Number($('automation-lux').value);
+    const closed = Number($('automation-closed').value);
+    if (!Number.isFinite(lux) || lux < 0 || !Number.isInteger(closed) || closed < 0 || closed > 100) return;
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/automation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lux, closed_percent: closed }) });
+      if (!response.ok) throw new Error('Не удалось сохранить правило');
+      await refresh();
+      toast('Правило автоматизации сохранено');
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
+  $('automation-clear').addEventListener('click', async () => {
+    try {
+      const response = await fetch('/api/automation', { method: 'DELETE' });
+      if (!response.ok) throw new Error('Не удалось отключить правило');
+      await refresh();
+      toast('Автоматизация отключена');
+    } catch (error) { toast(error.message); }
   });
   $('assistant-form').addEventListener('submit', async event => {
     event.preventDefault();
