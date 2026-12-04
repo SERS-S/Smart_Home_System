@@ -503,23 +503,20 @@ static void move_to_level(int32_t target_level)
 
 static void publish_feedback(uint64_t operation_id, bool completed)
 {
-    cJSON *root = cJSON_CreateObject();
-    if (!root) return;
-
-    cJSON_AddNumberToObject(root, "operation_id", operation_id);
-    cJSON_AddBoolToObject(root, "completed", completed);
-
-    char *payload = cJSON_PrintUnformatted(root);
-    if (payload) {
-        int msg_id = mqtt_manager_enqueue(MQTT_TOPIC_FEEDBACK, payload);
-        if (msg_id >= 0) {
-            ESP_LOGI(TAG, "Feedback -> %s: %s", MQTT_TOPIC_FEEDBACK, payload);
-        } else {
-            ESP_LOGE(TAG, "Failed to publish feedback");
-        }
-        cJSON_free(payload);
+    char payload[80];
+    int length = snprintf(payload, sizeof(payload),
+                          "{\"operation_id\":%" PRIu64 ",\"completed\":%s}",
+                          operation_id, completed ? "true" : "false");
+    if (length < 0 || (size_t)length >= sizeof(payload)) {
+        ESP_LOGE(TAG, "Failed to format feedback");
+        return;
     }
-    cJSON_Delete(root);
+    int msg_id = mqtt_manager_enqueue(MQTT_TOPIC_FEEDBACK, payload);
+    if (msg_id >= 0) {
+        ESP_LOGI(TAG, "Feedback -> %s: %s", MQTT_TOPIC_FEEDBACK, payload);
+    } else {
+        ESP_LOGE(TAG, "Failed to publish feedback");
+    }
 }
 
 static void publish_motor_info(void)
