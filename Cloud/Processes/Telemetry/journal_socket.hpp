@@ -33,15 +33,26 @@ public:
         try {
             std::string request;
             char byte;
-            while (request.size() < 32 && recv(client, &byte, 1, 0) == 1) {
+            while (request.size() < 64 && recv(client, &byte, 1, 0) == 1) {
                 request.push_back(byte);
                 if (byte == '\n') break;
             }
-            if (request == "measurements\n") {
-                auto query = db::prepare(telemetry_db, "SELECT id,device_id,value,type,unit,serial,timestamp FROM (SELECT rowid AS seq,*,row_number() OVER (PARTITION BY device_id,type ORDER BY rowid DESC) AS position FROM telemetry) WHERE position <= 100 ORDER BY seq ASC");
+            const std::string since_prefix = "measurements_since ";
+            if (request == "measurements\n" || request.rfind(since_prefix, 0) == 0) {
+                const bool incremental = request.rfind(since_prefix, 0) == 0;
+                auto query = db::prepare(telemetry_db, incremental
+                    ? "SELECT rowid,id,device_id,value,type,unit,serial,timestamp FROM telemetry WHERE rowid > ?1 ORDER BY rowid ASC LIMIT 1000"
+                    : "SELECT seq,id,device_id,value,type,unit,serial,timestamp FROM (SELECT rowid AS seq,*,row_number() OVER (PARTITION BY device_id,type ORDER BY rowid DESC) AS position FROM telemetry) WHERE position <= 100 ORDER BY seq ASC");
+                if (incremental) {
+                    const auto value = request.substr(since_prefix.size());
+                    size_t consumed = 0;
+                    const auto seq = std::stoll(value, &consumed);
+                    if (seq < 0 || consumed + 1 != value.size() || value[consumed] != '\n') throw std::invalid_argument("invalid measurements cursor");
+                    db::check(telemetry_db, sqlite3_bind_int64(query.get(), 1, seq));
+                }
                 nlohmann::json result = nlohmann::json::array(); int rc;
                 while ((rc=sqlite3_step(query.get())) == SQLITE_ROW) {
-                    result.push_back({{"id",db::text(query.get(),0)},{"device_id",db::text(query.get(),1)}, {"value",sqlite3_column_double(query.get(),2)}, {"type",db::text(query.get(),3)}, {"unit",db::text(query.get(),4)}, {"serial",sqlite3_column_int64(query.get(),5)}, {"timestamp",sqlite3_column_int64(query.get(),6)}});
+                    result.push_back({{"seq",sqlite3_column_int64(query.get(),0)}, {"id",db::text(query.get(),1)},{"device_id",db::text(query.get(),2)}, {"value",sqlite3_column_double(query.get(),3)}, {"type",db::text(query.get(),4)}, {"unit",db::text(query.get(),5)}, {"serial",sqlite3_column_int64(query.get(),6)}, {"timestamp",sqlite3_column_int64(query.get(),7)}});
                 }
                 if (rc != SQLITE_DONE) db::check(telemetry_db, rc);
                 std::string response=result.dump()+"\n"; size_t sent=0;

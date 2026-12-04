@@ -43,6 +43,9 @@ func (d *Device) measurement(ctx context.Context, m device.Message, kind int) er
 	}
 	// Current values follow arrival order, including out-of-order timestamps.
 	d.dataVersion[kind]++
+	if m.Historical {
+		return nil
+	}
 	if err := d.publishData(ctx, kind); err != nil && ctx.Err() == nil {
 		d.logger.Warn("Hab telemetry publication deferred", "topic", m.Topic, "error", err)
 	}

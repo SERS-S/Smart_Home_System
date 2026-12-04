@@ -17,6 +17,7 @@ import (
 )
 
 type telemetryRow struct {
+	Sequence  int64   `json:"seq"`
 	ID        string  `json:"id"`
 	DeviceID  string  `json:"device_id"`
 	Value     float64 `json:"value"`
@@ -26,7 +27,7 @@ type telemetryRow struct {
 	Timestamp int64   `json:"timestamp"`
 }
 
-func fetchMeasurements(ctx context.Context) ([]telemetryRow, error) {
+func fetchMeasurements(ctx context.Context, cursor *int64) ([]telemetryRow, error) {
 	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", "/run/smart-home/telemetry.sock")
 	if err != nil {
 		return nil, err
@@ -35,7 +36,11 @@ func fetchMeasurements(ctx context.Context) ([]telemetryRow, error) {
 	if err = conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		return nil, err
 	}
-	if _, err = fmt.Fprintln(conn, "measurements"); err != nil {
+	request := "measurements"
+	if cursor != nil {
+		request = fmt.Sprintf("measurements_since %d", *cursor)
+	}
+	if _, err = fmt.Fprintln(conn, request); err != nil {
 		return nil, err
 	}
 	var rows []telemetryRow
@@ -45,13 +50,16 @@ func fetchMeasurements(ctx context.Context) ([]telemetryRow, error) {
 	return rows, nil
 }
 func pollMeasurements(ctx context.Context, c config.Config, lightDevice *light.Device, tempDevice *temperature.Device, hub *hab.Device, logger *slog.Logger) {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
-	seen := map[string]bool{}
-	first := true
-	failed := false
+	var cursor int64
+	first, failed := true, false
 	for {
-		rows, err := fetchMeasurements(ctx)
+		var after *int64
+		if !first {
+			after = &cursor
+		}
+		rows, err := fetchMeasurements(ctx, after)
 		if err != nil {
 			if !failed && ctx.Err() == nil {
 				logger.Warn("Telemetry measurements unavailable", "error", err)
@@ -59,58 +67,37 @@ func pollMeasurements(ctx context.Context, c config.Config, lightDevice *light.D
 			failed = true
 		} else {
 			failed = false
+			// Restore only the configured amount of history for each device.
+			counts := map[string]int{}
+			keep := make(map[int]bool)
 			if first {
-				counts := map[string]int{}
 				for i := len(rows) - 1; i >= 0; i-- {
 					r := rows[i]
-					if r.DeviceID == c.LightID && r.Type == "illuminance" || r.DeviceID == c.TemperatureID && r.Type == "temperature" {
+					if (r.DeviceID == c.LightID && r.Type == "illuminance") || (r.DeviceID == c.TemperatureID && r.Type == "temperature") {
 						counts[r.Type]++
-						if counts[r.Type] > c.HistoryPoints {
-							seen[r.ID] = true
+						if counts[r.Type] <= c.HistoryPoints {
+							keep[i] = true
 						}
 					}
 				}
-				first = false
 			}
-			current := make(map[string]bool, len(rows))
-			for _, r := range rows {
-				current[r.ID] = true
-				if seen[r.ID] {
+			for i, r := range rows {
+				if first && !keep[i] {
+					cursor = r.Sequence
 					continue
 				}
-				var topic, field string
-				var target interface {
-					Deliver(context.Context, device.Message) error
-				}
-				switch {
-				case r.DeviceID == c.LightID && r.Type == "illuminance":
-					topic = c.Topics.Light + "/data"
-					field = "illuminance"
-					target = lightDevice
-				case r.DeviceID == c.TemperatureID && r.Type == "temperature":
-					topic = c.Topics.Temperature + "/data"
-					field = "temperature"
-					target = tempDevice
-				default:
-					continue
-				}
-				payload, e := json.Marshal(map[string]any{"device_id": r.DeviceID, field: r.Value, "unit": r.Unit, "serial": r.Serial, "timestamp": time.Unix(r.Timestamp, 0).UTC().Format(time.RFC3339)})
-				if e != nil {
-					continue
-				}
-				message := device.Message{Topic: topic, Payload: payload}
-				if e = target.Deliver(ctx, message); e != nil {
+				if err := deliverMeasurement(ctx, c, r, first, lightDevice, tempDevice, hub); err != nil {
 					break
 				}
-				if e = hub.Deliver(ctx, message); e != nil {
-					break
-				}
-				seen[r.ID] = true
+				cursor = r.Sequence
 			}
-			for id := range seen {
-				if !current[id] {
-					delete(seen, id)
-				}
+			if ctx.Err() != nil {
+				return
+			}
+			first = false
+			// Drain a full page immediately instead of waiting for the next tick.
+			if len(rows) == 1000 {
+				continue
 			}
 		}
 		select {
@@ -119,4 +106,30 @@ func pollMeasurements(ctx context.Context, c config.Config, lightDevice *light.D
 		case <-ticker.C:
 		}
 	}
+}
+
+type measurementReceiver interface {
+	Deliver(context.Context, device.Message) error
+}
+
+func deliverMeasurement(ctx context.Context, c config.Config, r telemetryRow, historical bool, lightDevice, tempDevice, hub measurementReceiver) error {
+	var topic, field string
+	var target measurementReceiver
+	switch {
+	case r.DeviceID == c.LightID && r.Type == "illuminance":
+		topic, field, target = c.Topics.Light+"/data", "illuminance", lightDevice
+	case r.DeviceID == c.TemperatureID && r.Type == "temperature":
+		topic, field, target = c.Topics.Temperature+"/data", "temperature", tempDevice
+	default:
+		return nil
+	}
+	payload, err := json.Marshal(map[string]any{"device_id": r.DeviceID, field: r.Value, "unit": r.Unit, "serial": r.Serial, "timestamp": time.Unix(r.Timestamp, 0).UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	message := device.Message{Topic: topic, Payload: payload, Historical: historical}
+	if err = target.Deliver(ctx, message); err != nil {
+		return err
+	}
+	return hub.Deliver(ctx, message)
 }

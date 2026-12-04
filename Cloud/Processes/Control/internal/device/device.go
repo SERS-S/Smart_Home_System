@@ -254,9 +254,10 @@ func Changes(before, after any) []string {
 }
 
 type Message struct {
-	Topic    string
-	Payload  []byte
-	Retained bool
+	Topic      string
+	Payload    []byte
+	Retained   bool
+	Historical bool // Restored from Telemetry on startup, not a new sensor packet.
 }
 
 type Result struct {
