@@ -124,7 +124,7 @@ function bootstrap() {
 
   function renderMotor() {
     const motor = state?.motor;
-    const enabled = Boolean(isOnline(motor)) && !busy.has('motor');
+    const enabled = Boolean(isOnline(motor)) && !busy.has('motor') && motor?.operation?.status !== 'pending';
     const level = motor?.level;
     number('curtain-value', level);
     $('curtain-caption').textContent = level == null ? 'Положение пока неизвестно'
